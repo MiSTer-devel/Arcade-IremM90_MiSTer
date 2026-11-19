@@ -23,6 +23,10 @@ set_global_assignment -name SYSTEMVERILOG_FILE rtl/vshrink.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/irem_video.sv
 
 set_global_assignment -name QIP_FILE rtl/V35/v35.qip
-set_global_assignment -name QIP_FILE rtl/T80/T80.qip
+set_global_assignment -name VERILOG_FILE rtl/tv80/tv80s.v
+set_global_assignment -name VERILOG_FILE rtl/tv80/tv80_core.v
+set_global_assignment -name VERILOG_FILE rtl/tv80/tv80_alu.v
+set_global_assignment -name VERILOG_FILE rtl/tv80/tv80_mcode.v
+set_global_assignment -name VERILOG_FILE rtl/tv80/tv80_reg.v
 set_global_assignment -name QIP_FILE rtl/jt51/jt51.qip
 

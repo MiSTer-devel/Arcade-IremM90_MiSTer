@@ -134,22 +134,27 @@ always_comb begin
     end
 end
 
-T80s z80(
-    .RESET_n(~reset),
-    .CLK(clk),
-    .CEN(ce_3_5m),
+tv80s z80(
+    .reset_n(~reset),
+    .clk(clk),
+    .cen(ce_3_5m),
+    .wait_n(1'b1),
 
-    .INT_n(ym_irq_n & ~snd_latch_ready),
-    .NMI_n(~z80_nmi),
+    .int_n(ym_irq_n & ~snd_latch_ready),
+    .nmi_n(~z80_nmi),
+    .busrq_n(1'b1),
 
-    .M1_n(z80_m1_n),
-    .MREQ_n(z80_mreq_n),
-    .IORQ_n(z80_iorq_n),
-    .RD_n(z80_rd_n),
-    .WR_n(z80_wr_n),
+    .m1_n(z80_m1_n),
+    .mreq_n(z80_mreq_n),
+    .iorq_n(z80_iorq_n),
+    .rd_n(z80_rd_n),
+    .wr_n(z80_wr_n),
+    .rfsh_n(),
+    .halt_n(),
+    .busak_n(),
     .A(z80_addr),
-    .DI(z80_din),
-    .DO(z80_dout)
+    .di(z80_din),
+    .dout(z80_dout)
 );
 
 wire [15:0] ym_audio;
