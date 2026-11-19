@@ -20,6 +20,9 @@ MiSTer FPGA core for the [Irem M90](https://www.system16.com/hardware.php?id=746
 |Match It II/Shisensho II|Uses alternative video timing.|
 
 
+## Simulation
+`sim/` contains a Verilator + ImGui/SDL2 simulator for the core, with a GUI and a headless JSON control mode. See [sim/README.md](sim/README.md).
+
 ## Thanks
 Many people, knowingly or not, contributed to this work.
 - @SmokeMonsterTWI for lending me his M90 board which was used for all timing measurements and GA25 analysis.

@@ -1,0 +1,22 @@
+`verilator_config
+
+// jt51 and tv80 are third-party verilog
+lint_off -file "*/jt51/*.v"
+lint_off -file "*/tv80/*.v"
+
+// Quartus accepts procedural assignment to implicit-wire outputs; the core
+// RTL relies on that. Waive rather than touch synthesis sources.
+lint_off -rule PROCASSWIRE
+
+// By-design patterns in the core RTL:
+lint_off -rule CASEX          // pal.sv address decode uses casex intentionally
+lint_off -rule MULTIDRIVEN    // dpramv true dual-port RAM writes from both ports
+lint_off -rule PINMISSING     // unused ports intentionally left unconnected
+lint_off -rule IMPLICITSTATIC // task statics, no functional impact
+lint_off -rule REALCVT        // constant real->int conversions in params
+
+// Make internal storage of the BRAM models public so the C++ harness can
+// inspect/patch RAM contents directly (memory views).
+public -module "dualport_ram" -var "ram"
+public -module "singleport_ram" -var "ram"
+public -module "singleport_unreg_ram" -var "ram"
