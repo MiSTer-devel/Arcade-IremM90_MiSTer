@@ -1,4 +1,12 @@
+# Quartus: on macOS the compile runs in an Apple container (scripts/quartus-build.sh;
+# one-time setup: container system start; QUARTUS_ACCEPT_EULA=1 make quartus-setup).
+# QUARTUS_MODE=native runs $(QUARTUS_DIR)/quartus_sh directly.
 QUARTUS_DIR = C:/intelFPGA_lite/17.0/quartus/bin64
+ifeq ($(shell uname -s),Darwin)
+QUARTUS_MODE ?= apple
+else
+QUARTUS_MODE ?= native
+endif
 PROJECT = Arcade-IremM90
 CONFIG = Arcade-IremM90-Fast
 MISTER = root@mister-dev
@@ -15,11 +23,20 @@ SRCS = \
 
 all: run
 
+ifeq ($(QUARTUS_MODE),native)
+compile = $(QUARTUS_DIR)/quartus_sh --flow compile $(PROJECT) -c $(1)
+else
+compile = scripts/quartus-build.sh $(QUARTUS_MODE) $(PROJECT) $(1)
+endif
+
 $(OUTDIR)/Arcade-IremM90-Fast.rbf: $(SRCS)
-	$(QUARTUS_DIR)/quartus_sh --flow compile $(PROJECT) -c Arcade-IremM90-Fast
+	$(call compile,Arcade-IremM90-Fast)
 
 $(OUTDIR)/Arcade-IremM90.rbf: $(SRCS)
-	$(QUARTUS_DIR)/quartus_sh --flow compile $(PROJECT) -c Arcade-IremM90
+	$(call compile,Arcade-IremM90)
+
+quartus-setup:
+	scripts/quartus-setup.sh
 
 deploy.done: $(FAST_RBF) releases/m90.mra
 	scp $(FAST_RBF) $(MISTER):/media/fat/_Arcade/cores/IremM90.rbf
@@ -34,4 +51,4 @@ run: deploy.done
 fast: $(OUTDIR)/Arcade-IremM90-Fast.rbf
 release: $(OUTDIR)/Arcade-IremM90.rbf
 
-.PHONY: all run deploy release fast
+.PHONY: all run deploy release fast quartus-setup

@@ -23,6 +23,17 @@ MiSTer FPGA core for the [Irem M90](https://www.system16.com/hardware.php?id=746
 ## Simulation
 `sim/` contains a Verilator + ImGui/SDL2 simulator for the core, with a GUI and a headless JSON control mode. See [sim/README.md](sim/README.md).
 
+## Building
+`make release` builds `output_files/Arcade-IremM90.rbf` and `make fast` builds the `Arcade-IremM90-Fast` revision. On macOS the compile runs Quartus 17.0 Lite in an Apple container (`scripts/quartus-build.sh`, from MemTest2_MiSTer); elsewhere `QUARTUS_MODE=native` runs `$(QUARTUS_DIR)/quartus_sh`.
+
+```sh
+container system start
+QUARTUS_ACCEPT_EULA=1 make quartus-setup   # one time: installs Quartus to build/quartus
+make release
+```
+
+`QUARTUS_CACHE_DIR` points at an existing install instead (another core's `build/quartus`). `QUARTUS_CPUS` (default 4) and `QUARTUS_MEMORY` (default 12g) size the container.
+
 ## Thanks
 Many people, knowingly or not, contributed to this work.
 - @SmokeMonsterTWI for lending me his M90 board which was used for all timing measurements and GA25 analysis.
