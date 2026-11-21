@@ -157,6 +157,7 @@ reg [15:0] vram_latch;
 
 reg [1:0] cpu_access_rq;
 reg cpu_access_we;
+reg [14:0] cpu_access_addr;
 reg [15:0] cpu_access_din;
 
 reg [47:0] control_save_0[512];
@@ -167,7 +168,7 @@ reg [47:0] control_restore[2];
 reg rowscroll_active;
 
 assign busy = |cpu_access_rq;
-reg prev_access;
+reg access_taken;
 
 assign ce_pix = ce & ~mem_cyc[0];
 
@@ -197,11 +198,16 @@ always_ff @(posedge clk) begin
         rowscroll_active <= 0;
 
     end else begin
-        prev_access <= mem_cs & (mem_rd | mem_wr);
-        if (mem_cs & (mem_rd | mem_wr) & ~busy & ~prev_access) begin
+        // each strobe is taken once, when the previous access is done; a write is posted (the
+        // CPU does not wait for it), so its address and datum are latched here
+        if (~(mem_cs & (mem_rd | mem_wr))) begin
+            access_taken <= 0;
+        end else if (~busy & ~access_taken) begin
+            access_taken <= 1;
             cpu_access_rq <= 2'd2;
             cpu_access_we <= mem_wr;
             cpu_access_din <= cpu_din;
+            cpu_access_addr <= addr[15:1];
         end
         
         vram_we <= 0;
@@ -319,14 +325,14 @@ always_ff @(posedge clk) begin
                     obj_addr <= obj_addr + 15'd1;
                 end
                 4'd14: begin
-                    vram_addr <= addr[15:1];
+                    vram_addr <= cpu_access_addr;
                     vram_we <= cpu_access_we;
                     vram_data <= cpu_access_din;
                     if (cpu_access_rq == 2'd2) cpu_access_rq <= 2'd1;
                 end
                 4'd15: begin
-                    cpu_dout <= vram_q;
                     if (cpu_access_rq == 2'd1) begin
+                        cpu_dout <= vram_q;
                         cpu_access_rq <= 2'd0;
                         cpu_access_we <= 0;
                     end

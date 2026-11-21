@@ -113,7 +113,15 @@ class SimCore
     Game GetGame() const;
     const char *GetGameName() const;
 
-    // Current V35 linear PC ((ps << 4) + pc) from the CPU's public registers
+    // V35 architectural registers, read from the core's public state
+    struct CpuRegs
+    {
+        uint16_t aw, cw, dw, bw, sp, bp, ix, iy;
+        uint16_t ds1, ps, ss, ds0, pc, psw;
+    };
+    CpuRegs GetCpuRegs() const;
+
+    // Linear address of the instruction the V35 last started
     uint32_t GetCpuLinearPc() const;
 
     MemoryInterface &Memory(MemoryRegion region)

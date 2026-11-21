@@ -9,8 +9,8 @@
 #include <capstone/capstone.h>
 #endif
 
-// V35 CPU window: registers from the CPU's verilator-public state
-// (rtl/V35/v35.sv), with disassembly of upcoming instructions when capstone is
+// V35 CPU window: registers from the core's verilator-public state
+// (SimCore::GetCpuRegs), with disassembly of upcoming instructions when capstone is
 // available.  Registers are shown with their x86 names (AW=AX, IX=SI, PS=CS,
 // DS1=ES, DS0=DS, ...) to match capstone's output.
 //
@@ -45,11 +45,11 @@ class V35Window : public Window
         if (!gSimCore.mTop)
             return;
 
-        const auto &v35 = gSimCore.mTop->rootp->vlSymsp->TOP__sim_top__m90_inst__v35;
-        const uint16_t ax = v35.reg_aw, cx = v35.reg_cw, dx = v35.reg_dw, bx = v35.reg_bw;
-        const uint16_t sp = v35.reg_sp, bp = v35.reg_bp, si = v35.reg_ix, di = v35.reg_iy;
-        const uint16_t es = v35.reg_ds1, cs = v35.reg_ps, ss = v35.reg_ss, ds = v35.reg_ds0;
-        const uint16_t ip = v35.cur_pc, psw = v35.reg_psw;
+        const SimCore::CpuRegs v35 = gSimCore.GetCpuRegs();
+        const uint16_t ax = v35.aw, cx = v35.cw, dx = v35.dw, bx = v35.bw;
+        const uint16_t sp = v35.sp, bp = v35.bp, si = v35.ix, di = v35.iy;
+        const uint16_t es = v35.ds1, cs = v35.ps, ss = v35.ss, ds = v35.ds0;
+        const uint16_t ip = v35.pc, psw = v35.psw;
         const uint32_t linear = gSimCore.GetCpuLinearPc();
 
         ImGui::Text("AX %04X  BX %04X  CX %04X  DX %04X", ax, bx, cx, dx);

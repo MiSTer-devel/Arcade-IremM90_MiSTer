@@ -81,10 +81,11 @@ endif
 LDLIBS=$(shell pkg-config --libs sdl2) $(CAPSTONE_LIBS)
 
 HDL_SRC  = ../rtl/board_pkg.sv
-# V35 CPU: types package first (each file also `includes it)
-HDL_SRC += ../rtl/V35/types.sv ../rtl/V35/alu.sv ../rtl/V35/nec_divider.sv ../rtl/V35/nec_decode.sv
-HDL_SRC += ../rtl/V35/bus_control_unit_v35.sv ../rtl/V35/pic.sv ../rtl/V35/v35.sv
-V35_DEPS = $(wildcard ../rtl/V35/*.svh)
+# V35 CPU (nuBoard V35S core v2): packages first, then the core, then the M90 adapter
+V35_CORE = v35_front_pkg v35_pkg v35_fn_pkg v35_bus v35_queue v35_loader v35_useq v35_ea v35_eu \
+           v35_regram v35_sfr v35_refresh v35_top v35
+HDL_SRC += $(patsubst %,../rtl/V35/%.sv,$(V35_CORE))
+V35_DEPS = $(wildcard ../rtl/V35/*.svh) $(wildcard ../rtl/V35/*.hex)
 HDL_SRC += ../rtl/m90.sv ../rtl/pal.sv ../rtl/dpramv.sv ../rtl/rom.sv ../rtl/rom_cache.sv
 HDL_SRC += ../rtl/ga25.sv ../rtl/ga25_sdram.sv ../rtl/ga25_shifter.sv ../rtl/ga25_layer.sv
 HDL_SRC += ../rtl/ga25_obj.sv ../rtl/ga25_linebuffer.sv

@@ -78,6 +78,9 @@ set_global_assignment -name VERILOG_MACRO "M90_DEBUG_IO=1"
 
 set_global_assignment -name VERILOG_MACRO "MISTER_FB=1"
 
+# the V35 core's simulation-only checks are under `ifndef SYNTHESIS (rtl/V35)
+set_global_assignment -name VERILOG_MACRO "SYNTHESIS=1"
+
 #enable it only if 8bit indexed mode is used in core
 #set_global_assignment -name VERILOG_MACRO "MISTER_FB_PALETTE=1"
 

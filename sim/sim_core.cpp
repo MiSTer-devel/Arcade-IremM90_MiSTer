@@ -188,8 +188,43 @@ uint32_t SimCore::GetCpuLinearPc() const
 {
     if (!mTop)
         return 0;
-    const auto &v35 = mTop->rootp->vlSymsp->TOP__sim_top__m90_inst__v35;
-    return (((uint32_t)v35.reg_ps << 4) + v35.cur_pc) & 0xfffff;
+    return mTop->rootp->vlSymsp->TOP__sim_top__m90_inst__v35__core.ir_addr_c & 0xfffff;
+}
+
+SimCore::CpuRegs SimCore::GetCpuRegs() const
+{
+    CpuRegs regs = {};
+    if (!mTop)
+        return regs;
+
+    const auto &syms = *mTop->rootp->vlSymsp;
+    const auto &eu = syms.TOP__sim_top__m90_inst__v35__core__eu;
+    const auto &rf = syms.TOP__sim_top__m90_inst__v35__core__regram;
+
+    regs.psw = eu.psw;
+    regs.ps = eu.ps;
+    regs.ss = eu.ss;
+    regs.ds0 = eu.ds0;
+    regs.ds1 = eu.ds1;
+
+    // The current bank (PSW.RB) is 16 words of register RAM: AW at word 0Fh
+    // down to IY at word 08h (rtl/V35/v35_regram.sv)
+    const int bank = (regs.psw >> 12) & 7;
+    auto word = [&](int slot) -> uint16_t {
+        const int index = (bank << 4) | slot;
+        return (uint16_t)(rf.ae[index] | (rf.ao[index] << 8));
+    };
+    regs.aw = word(0xf);
+    regs.cw = word(0xe);
+    regs.dw = word(0xd);
+    regs.bw = word(0xc);
+    regs.sp = word(0xb);
+    regs.bp = word(0xa);
+    regs.ix = word(0x9);
+    regs.iy = word(0x8);
+
+    regs.pc = (uint16_t)(GetCpuLinearPc() - ((uint32_t)regs.ps << 4));
+    return regs;
 }
 
 TickResult SimCore::Tick(int count)

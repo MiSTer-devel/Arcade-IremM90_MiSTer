@@ -13,8 +13,10 @@ cd sim
 make sim          # builds ./sim
 ```
 
-The V35, tv80 (Z80) and jt51 cores are all Verilog/SystemVerilog and are
-compiled directly. `singleport_ram` (`rtl/dpramv.sv`) uses a behavioural model
+The V35 (the nuBoard V35S core v2, see `../rtl/V35/README.md`), tv80 (Z80)
+and jt51 cores are all Verilog/SystemVerilog and are compiled directly. The
+V35's microcode is loaded at startup from `../rtl/V35/*.hex`, so run `./sim`
+from this directory. `singleport_ram` (`rtl/dpramv.sv`) uses a behavioural model
 under `` `ifdef VERILATOR `` in place of the Quartus `altsyncram`.
 
 ## Running
@@ -51,7 +53,7 @@ printf '%s\n' \
 
 Method families:
 - `sim.*`: `initialize`, `load_game`, `load_mra`, `reset`, `run_cycles`, `run_frames`, `run_until`, `status`, `shutdown`.
-- `cpu.get_state`: V35 registers in the order AW, CW, DW, BW, SP, BP, IX, IY, DS1, PS, SS, DS0, PC, PSW, plus the linear PC.
+- `cpu.get_state`: V35 registers in the order AW, CW, DW, BW, SP, BP, IX, IY, DS1, PS, SS, DS0, PC, PSW, plus the linear PC. PC is the offset of the instruction the core last started; the general registers are read from the current register bank (PSW.RB).
 - `memory.*`: `read`, `write`, `list_regions`. The regions are `CPU_ROM`, `GFX_ROM`, `WORK_RAM`, `VRAM`, `PALETTE_RAM`, `SOUND_RAM` and `SAMPLE_ROM`.
 - `signal.*`: `read`, `list`. Takes VPI hierarchical names or the built-in aliases.
 - `input.*`: `set`, `clear`, `press`, `set_dipswitch`, `get_state`. Input names are `left`, `right`, `up`, `down` and `button1`..`button4`, optionally prefixed `p2_`..`p4_` for the other players. `start`/`coin` act on player 1; `start1`..`start4` and `coin1`..`coin4` address a player directly.

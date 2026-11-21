@@ -129,14 +129,15 @@ jtframe_frac_cen #(2) pixel_cen
     .cen({ce_6m, ce_13m})
 );
 
-wire ce_8m, ce_16m;
+// The V35's X1 is 16 MHz: ce_32m is each of its edges (the V35 alternates them as rise and fall)
+wire ce_16m, ce_32m;
 jtframe_frac_cen #(2) cpu_cen
 (
     .clk(clk_sys),
     .cen_in(1),
-    .n(10'd2),
+    .n(10'd4),
     .m(10'd5),
-    .cen({ce_8m, ce_16m})
+    .cen({ce_16m, ce_32m})
 );
 wire clock = clk_sys;
 
@@ -149,7 +150,7 @@ wire [19:0] cpu_mem_addr;
 wire [15:0] cpu_mem_in;
 
 /* Global signals from schematics */
-wire cpu_n_mreq, cpu_n_mstb, cpu_n_intak;
+wire cpu_n_mreq, cpu_n_mstb, cpu_n_intak, cpu_n_bcyc;
 wire cpu_n_ube, cpu_r_w, cpu_n_iostb;
 
 wire IOWR = ~cpu_n_iostb & ~cpu_r_w; // IO Write
@@ -177,21 +178,49 @@ wire ga25_busy;
 wire cpu_rom_ready;
 
 
+// The CPU is frozen (ce_cpu held low) while a ROM cache miss completes, and the lost clocks are
+// made up afterwards (deferred_ce). rom_cache drops rom_ready two clocks after a read starts on a
+// miss, so the first clocks of each ROM read also stall; otherwise the CPU could sample stale data
+// while catching up or in turbo.
+wire cpu_rom_read = MRD & cpu_rom_memrq;
+reg [1:0] cpu_rom_read_age;
+always @(posedge clk_sys) begin
+    if (~cpu_rom_read) cpu_rom_read_age <= 2'd0;
+    else if (cpu_rom_read_age != 2'd3) cpu_rom_read_age <= cpu_rom_read_age + 2'd1;
+end
+wire cpu_rom_stall = ~cpu_rom_ready | (cpu_rom_read & cpu_rom_read_age != 2'd3);
+
+// GA25 accesses wait on the V35's READY (the games give C0000-FFFFF READY waits in WTC). At
+// /MREQ's fall the upper address bits (n_bcyc) tell whether the cycle is the GA25's. READY is low
+// for such a cycle while the GA25 is busy, or while the cycle's strobe is out and not yet taken;
+// the GA25 takes the access at the strobe, with the whole address and datum. The V35 samples
+// READY one clock after a read's strobe, so a read waits for its own access to be done; a
+// write's strobe comes after the sample, so a write waits for any earlier access and is then
+// posted.
+wire cpu_ga25_cycle = ga25_memrq & ~cpu_n_bcyc;
+wire cpu_ga25_access = ga25_memrq & (MRD | MWR);
+reg cpu_ga25_taken;
+always @(posedge clk_sys) begin
+    if (~cpu_ga25_cycle) cpu_ga25_taken <= 0;
+    else if (cpu_ga25_access & ~ga25_busy) cpu_ga25_taken <= 1;
+end
+wire cpu_ready = ~cpu_ga25_cycle | ~(ga25_busy | (cpu_ga25_access & ~cpu_ga25_taken));
+
 always @(posedge clk_sys) begin
     if (!reset_n) begin
         deferred_ce <= 16'd0;
     end else begin
-        if (ce_16m) begin
-            if (~cpu_rom_ready) begin
+        if (ce_32m) begin
+            if (cpu_rom_stall) begin
                 deferred_ce <= deferred_ce + 16'd1;
-            end else if (|deferred_ce) begin 
+            end else if (|deferred_ce) begin
                 deferred_ce <= deferred_ce - 16'd1;
             end
         end
     end
 end
 
-wire ce_cpu = ~paused & cpu_rom_ready & (ce_16m | cpu_turbo | |deferred_ce);
+wire ce_cpu = ~paused & ~cpu_rom_stall & (ce_32m | cpu_turbo | |deferred_ce);
 
 wire hs_access = hs_read | hs_write;
 assign hs_dout = hs_address[0] ? cpu_ram_dout[15:8] : cpu_ram_dout[7:0];
@@ -224,7 +253,7 @@ rom_cache rom_cache(
     .sdr_req(sdr_cpu_req),
     .sdr_rdy(sdr_cpu_rdy),
 
-    .read(MRD & cpu_rom_memrq),
+    .read(cpu_rom_read),
     .rom_word_addr(cpu_rom_addr[19:1]),
     .rom_data(cpu_rom_data),
     .rom_ready(cpu_rom_ready)
@@ -292,7 +321,7 @@ V35 v35(
 
     // Pins
     .n_reset(reset_n),
-    .ready(~ga25_busy),
+    .ready(cpu_ready),
     .n_poll(1),
 
     .n_ube(cpu_n_ube),
@@ -300,6 +329,7 @@ V35 v35(
     .n_iostb(cpu_n_iostb),
     .n_mstb(cpu_n_mstb),
     .n_mreq(cpu_n_mreq),
+    .n_bcyc(cpu_n_bcyc),
 
     .n_intak(cpu_n_intak),
     .intreq(0),

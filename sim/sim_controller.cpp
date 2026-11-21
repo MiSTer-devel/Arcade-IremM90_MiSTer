@@ -337,12 +337,13 @@ ControllerResult<CpuState> SimController::GetCpuState() const
 
     CpuState state;
     state.mPc = gSimCore.GetCpuLinearPc();
-    // V35 register file (verilator-public in rtl/V35/v35.sv), reported in
-    // NEC order AW,CW,DW,BW,SP,BP,IX,IY,DS1,PS,SS,DS0,PC,PSW (the x86
-    // equivalents AX,CX,DX,BX,SP,BP,SI,DI,ES,CS,SS,DS,IP,FLAGS)
-    const auto &v35 = gSimCore.mTop->rootp->vlSymsp->TOP__sim_top__m90_inst__v35;
-    for (uint16_t reg : {v35.reg_aw, v35.reg_cw, v35.reg_dw, v35.reg_bw, v35.reg_sp, v35.reg_bp, v35.reg_ix,
-                         v35.reg_iy, v35.reg_ds1, v35.reg_ps, v35.reg_ss, v35.reg_ds0, v35.cur_pc, v35.reg_psw})
+    // V35 registers (SimCore::GetCpuRegs), reported in NEC order
+    // AW,CW,DW,BW,SP,BP,IX,IY,DS1,PS,SS,DS0,PC,PSW (the x86 equivalents
+    // AX,CX,DX,BX,SP,BP,SI,DI,ES,CS,SS,DS,IP,FLAGS). PC is the offset of the
+    // instruction the core last started.
+    const SimCore::CpuRegs v35 = gSimCore.GetCpuRegs();
+    for (uint16_t reg : {v35.aw, v35.cw, v35.dw, v35.bw, v35.sp, v35.bp, v35.ix,
+                         v35.iy, v35.ds1, v35.ps, v35.ss, v35.ds0, v35.pc, v35.psw})
         state.mRegisters.push_back(reg);
     return ControllerResult<CpuState>::Success(state);
 }
@@ -824,12 +825,12 @@ ControllerResult<SignalReadResult> SimController::ReadSignalValueBuiltin(const s
     }
     else if (signal == "cpu_ps")
     {
-        result.mValue = gSimCore.mTop->rootp->vlSymsp->TOP__sim_top__m90_inst__v35.reg_ps;
+        result.mValue = gSimCore.GetCpuRegs().ps;
         result.mWidth = 16;
     }
     else if (signal == "cpu_pc")
     {
-        result.mValue = gSimCore.mTop->rootp->vlSymsp->TOP__sim_top__m90_inst__v35.cur_pc;
+        result.mValue = gSimCore.GetCpuRegs().pc;
         result.mWidth = 16;
     }
     else if (signal == "cpu_paused")
