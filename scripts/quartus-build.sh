@@ -54,6 +54,15 @@ printf '%s\n' "$version" | grep -q 'Version 17\.0' || {
   exit 1
 }
 
+# NUM_PARALLEL_PROCESSORS ALL hangs quartus_map under Rosetta (its helper processes die and
+# it waits on them forever), so the revision's qsf is limited to QUARTUS_PARALLEL for the
+# compile and restored afterwards.
+QSF="$ROOT/$REVISION.qsf"
+QSF_SAVED="$(mktemp)"
+cp "$QSF" "$QSF_SAVED"
+trap 'cp "$QSF_SAVED" "$QSF"; rm -f "$QSF_SAVED"' EXIT
+sed -i '' -E "s/^(set_global_assignment -name NUM_PARALLEL_PROCESSORS ).*/\1${QUARTUS_PARALLEL:-4}/" "$QSF"
+
 "${RUN[@]}" quartus_sh --flow compile "$PROJECT" -c "$REVISION"
 
 RBF="$ROOT/output_files/$REVISION.rbf"

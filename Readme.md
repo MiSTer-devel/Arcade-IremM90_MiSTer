@@ -32,7 +32,7 @@ QUARTUS_ACCEPT_EULA=1 make quartus-setup   # one time: installs Quartus to build
 make release
 ```
 
-`QUARTUS_CACHE_DIR` points at an existing install instead (another core's `build/quartus`). `QUARTUS_CPUS` (default 4) and `QUARTUS_MEMORY` (default 12g) size the container.
+`QUARTUS_CACHE_DIR` points at an existing install instead (another core's `build/quartus`). `QUARTUS_CPUS` (default 4) and `QUARTUS_MEMORY` (default 12g) size the container. The compile runs with `NUM_PARALLEL_PROCESSORS` set to `QUARTUS_PARALLEL` (default 4), because `ALL` hangs synthesis under Rosetta; the qsf is restored afterwards.
 
 ## Thanks
 Many people, knowingly or not, contributed to this work.
