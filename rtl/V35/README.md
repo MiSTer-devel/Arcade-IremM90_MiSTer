@@ -17,14 +17,14 @@ Software Guard) checked against the real part in nuBoard's differential harness.
 - `v35.sv` (new): the `V35` module `m90.sv` instantiates. It keeps the port list of the
   previous core and adapts the pins:
   - it rebuilds the 20-bit address from the multiplexed row/column pins;
-  - it drives X1's rise and fall from alternate `ce` pulses;
+  - it drives X1's rising edge (`x_rise`) from `ce`;
   - it routes INTP0-2, NMI, INT, N/S and READY through the core's port-pin inputs;
   - it connects the secure-mode opcode table load port;
   - it adds `n_bcyc`, low for the whole bus cycle (the /MREQ pin), for early decodes.
 
 ## Notes
 
-- `ce` is each X1 edge (32 MHz for M90's 16 MHz X1), alternately `x_rise` and `x_fall`. Holding it low freezes the core; `m90.sv` does this for
+- `ce` is X1's rising edge (16 MHz on M90), driven to `x_rise`; the core ignores `x_fall`. Holding it low freezes the core; `m90.sv` does this for
   ROM-cache misses.
 - READY (pin P17) only inserts waits once the program sets PMC1 bit 7 and the WTC field to 3,
   as on the real part.

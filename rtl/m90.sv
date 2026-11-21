@@ -129,15 +129,15 @@ jtframe_frac_cen #(2) pixel_cen
     .cen({ce_6m, ce_13m})
 );
 
-// The V35's X1 is 16 MHz: ce_32m is each of its edges (the V35 alternates them as rise and fall)
-wire ce_16m, ce_32m;
+// The V35's X1 is 16 MHz: ce_16m is its rising edge
+wire ce_8m, ce_16m;
 jtframe_frac_cen #(2) cpu_cen
 (
     .clk(clk_sys),
     .cen_in(1),
-    .n(10'd4),
+    .n(10'd2),
     .m(10'd5),
-    .cen({ce_16m, ce_32m})
+    .cen({ce_8m, ce_16m})
 );
 wire clock = clk_sys;
 
@@ -210,7 +210,7 @@ always @(posedge clk_sys) begin
     if (!reset_n) begin
         deferred_ce <= 16'd0;
     end else begin
-        if (ce_32m) begin
+        if (ce_16m) begin
             if (cpu_rom_stall) begin
                 deferred_ce <= deferred_ce + 16'd1;
             end else if (|deferred_ce) begin
@@ -220,7 +220,7 @@ always @(posedge clk_sys) begin
     end
 end
 
-wire ce_cpu = ~paused & ~cpu_rom_stall & (ce_32m | cpu_turbo | |deferred_ce);
+wire ce_cpu = ~paused & ~cpu_rom_stall & (ce_16m | cpu_turbo | |deferred_ce);
 
 wire hs_access = hs_read | hs_write;
 assign hs_dout = hs_address[0] ? cpu_ram_dout[15:8] : cpu_ram_dout[7:0];

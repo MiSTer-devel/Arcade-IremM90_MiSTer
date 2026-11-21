@@ -10,8 +10,8 @@
 //   /IOSTB. The row is latched on /MREQ's falling edge, before the pins change to the column.
 //   `addr` is only valid while a strobe is low, so n_mreq is also only asserted then. n_bcyc is
 //   low for the whole cycle; addr[19:9] are valid while it is.
-// - Clock. `ce` is each edge of X1 (32 MHz for M90's 16 MHz X1), passed to the core as x_rise
-//   and x_fall alternately. The core's clock is X1 divided by 2, 4 or 8 per PRC (by 8 from reset
+// - Clock. `ce` is X1's rising edge (16 MHz on M90), passed to the core as x_rise; the core
+//   does not use x_fall. The core's clock is X1 divided by 2, 4 or 8 per PRC (by 8 from reset
 //   until the program writes PRC). Holding `ce` low freezes the core.
 // - Inputs. The core reads INTP0-2, NMI, INT and N/S through its port-pin inputs. N/S low
 //   (`secure`) starts the core in secure mode (PSW.MD 0), translating opcodes through the table
@@ -62,14 +62,6 @@ module V35(
     input [7:0] secure_byte
 );
 
-reg x1 = 1'b0;
-always_ff @(posedge clk) begin
-    if (~n_reset) x1 <= 1'b0;
-    else if (ce) x1 <= ~x1;
-end
-wire x_rise = ce & ~x1;
-wire x_fall = ce & x1;
-
 wire        pin_a0, pin_a19, pin_a18_ube;
 wire [8:0]  pin_mux;
 wire        pin_mreq_n, pin_mstb_n, pin_iostb_n, pin_rw, pin_refrq_n, pin_intak_n;
@@ -96,8 +88,8 @@ localparam string UROM_DIR = "rtl/V35/";
 
 v35_top #(.UROM_DIR(UROM_DIR)) core(
     .clock(clk),
-    .x_rise(x_rise),
-    .x_fall(x_fall),
+    .x_rise(ce),
+    .x_fall(1'b0),
     .reset_n(n_reset),
     .ready(ready),
     .data_in(din),
