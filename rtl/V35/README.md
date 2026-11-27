@@ -4,7 +4,8 @@ The V35 is the nuBoard **V35S core v2**, a pin-level model of the NEC uPD70337 (
 Software Guard) checked against the real part in nuBoard's differential harness.
 
 - Source: https://github.com/wickerwaka/nuBoard, branch `v35s-harness`, commit
-  `4a7ad91` (CLKOUT on P07, READY sampled 2 clocks after /MREQ falls), directory `fpga/v35s/core`.
+  `d624adc` (RAMEN clear: the read side, PUSH R, CALL and interrupt-entry pushes on silicon
+  timing), directory `fpga/v35s/core`.
 - `v35/*` from there are copied here unchanged, as are `v35_sfr.sv` and `v35_refresh.sv`.
   The microcode is in `urom/*.uasm` and the generated `*.hex`/`*.svh` files.
 - `v35_trace.sv` is not copied; it is a harness-only trace hook.
@@ -37,11 +38,21 @@ Software Guard) checked against the real part in nuBoard's differential harness.
   - dynablst writes WTC = 7055h: 1 wait for 00000-7FFFF and I/O, none for 80000-BFFFF, READY for
     C0000-FFFFF. bbmanw writes 3000h: no waits except READY for C0000-FFFFF. That READY region
     holds the GA25 (D0000-DFFFF), the palette RAM (E0000-EFFFF) and ROM mirrors.
-  - `m90.sv`: at /MREQ's fall the upper address bits (`n_bcyc`) mark a GA25 cycle. READY is low
-    for it while the GA25 is busy, or while the cycle's strobe is out and not yet taken; the GA25
-    takes the access at the strobe. READY is sampled one clock after a read's /MSTB falls, so a
-    read waits for its own access; a write's /MSTB falls after the sample, so a write waits only
-    for an earlier access and is posted (the GA25 latches its address and datum).
+  - `m90.sv`: at /MREQ's fall the upper address bits (`n_bcyc`) mark a GA25 cycle, and READY is
+    the GA25's `mem_ready` for it. The GA25 has a CPU slot every 16 of its clocks; it holds a
+    cycle, read or write, until the second slot point after the cycle starts, as the board does
+    (measured with the timing test ROM's padded writes). A read is served at its first slot. A
+    write's /MSTB falls after READY's sample, so the GA25 latches its address and datum at the
+    strobe and writes them at the next slot.
+- **Not modelled:**
+  - **Refresh cycles.** The core serves none (`CORE_NOTES.md`, "Refresh timing"). The M90 games
+    all write RFM = 00h (refresh off) while booting, so this only matters for a program that
+    leaves RFM at its reset value, FCh. On the board that costs about 23% of the CPU's speed.
+  - **Some instructions' timing with PRC.RAMEN = 0.** The games all run PRC = 0Ch. With RAMEN
+    clear the real V35 goes on with the microprogram while a data access runs. The core models
+    this for the stores, the reads, PUSH R, CALL, interrupt entry, RETI, POP R, RET far and the
+    REP string moves and stores. REP CMPBK, REP CMPM, PUSH of a segment register and PREPARE
+    still take the RAMEN = 1 timing, 1-3 clocks longer per access (`CORE_NOTES.md`).
 - CLKOUT is P07's alternate function (PMC0 bit 7); the M90 games never select it.
 - In simulation (no `SYNTHESIS` define) `v35_useq` also loads `v35_urom_b0..b2.hex`, a 96-bit
   reference copy of the microcode that the `+v35_chk` plusarg checks against. Verilator warns

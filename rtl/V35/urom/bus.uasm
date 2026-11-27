@@ -17,7 +17,7 @@ routine push_r op=50-57 book="PUSH reg16" diff=-2 why="OPEN: book error of two i
     wr=SP wid=WORD ws=SIG d1=ADDR s1=SIG        ; SP <- SP - 2; the address register <- it (0029)
     rl=x bi                                 ; (qprobe round 6, C) Y: the request word (the write due four clocks after it, posted three words later): waits while a fetch has two clocks or more left
     open                                    ; OPEN: (qprobe rule 14) a word with no act
-    open                                    ; OPEN: (qprobe rule 14) a word with no act
+    ee                                      ; ee (WO46): the early end: with RAMEN 0 this word is E, the word after it the dispatch 
     ra=OPR wid=WORD d1=OPRW s1=RA bus=MEMW seg=SS   ; the register into the write datum, read after SP's write (PUSH SP pushes SP - 2: F36 stack) (002A); post the write at SS:SP (Y + 3: granted on Y + 4, or at the end of a fetch running then)
     e ro bi                                 ; E: (r25, work order 21 B6, Q115 / Q123) G N: the next opcode released on the write cycle's first clock (bus-idle: it waits while a fetch's pin cycle runs, and with a write that gives way to the chain's next fetch); an on-chip store holds it to the write's end (RAMEN)
 
@@ -26,7 +26,7 @@ routine push_psw op=9C book="PUSH PSW" diff=2 why="OPEN: (qprobe round 8) beyond
     wr=SP wid=WORD ws=SIG d1=ADDR s1=SIG d2=OPRW s2=PSW        ; SP <- SP - 2; the address register; the PSW into the write datum (0075-0076)
     rl=x bi                                 ; (qprobe round 8) Y: the request word (the write due four clocks after it, posted three words later)
     open                                    ; OPEN: (qprobe round 8) a word with no act
-    open                                    ; OPEN: (qprobe round 8) a word with no act
+    ee                                      ; ee (WO46): the early end: with RAMEN 0 this word is E, the word after it the dispatch 
     bus=MEMW seg=SS wid=WORD                ; post the write (Y + 3)
     e ro                                    ; E: the next opcode released (N); an on-chip store holds it to the write's end (RAMEN)
 
@@ -40,7 +40,7 @@ routine push_i16 diff=2 op=68 book="PUSH imm16" why="(qprobe round 6) beyond the
     d1=OPRW s1=IMM                          ; the immediate into the write datum
     rl=x bi                                 ; (qprobe round 6, C) Y: the request word (the write due four clocks after it): waits while a fetch has two clocks or more left
     open                                    ; OPEN: (qprobe round 6) a word with no act
-    open                                    ; OPEN: (qprobe round 6) a word with no act
+    ee                                      ; ee (WO46): the early end: with RAMEN 0 this word is E, the word after it the dispatch 
     bus=MEMW seg=SS wid=WORD                ; post the write (Y + 3)
     e ro                                    ; E: an on-chip store holds it to the write's end (RAMEN: the function-bearing hold); (r24, work order 20 B, Q115) N here, as PUSH r's (`. . . . PP2 . Y . . . N .`): the next opcode released four words behind the request word
 
@@ -51,7 +51,8 @@ routine push_i8 op=6A book="PUSH imm8" diff=2 why="OPEN: silicon longer than the
     pop=il rl=1                             ; (qprobe round 14) P: pop the immediate byte (sign-extended) and release it
     d1=OPRW s1=IMM                          ; the immediate into the write datum
     rl=x bi                                 ; (qprobe round 14) Y: the request word (the write due four clocks after it)
-    open call=w1                            ; OPEN: two words with no act (the call and the shared delay's 1)
+    open                                    ; OPEN: a word with no act (WO46: the ee word after it was the shared delay's word)
+    ee                                      ; ee (WO46): the early end: with RAMEN 0 this word is E, the word after it the dispatch
     bus=MEMW seg=SS wid=WORD                ; post the write (Y + 3)
     e ro                                    ; E: an on-chip store holds it to the write's end (RAMEN); (r24, work order 20 B, Q115) N here, as PUSH r's (`. . . P . Y . . . N .`)
 
@@ -77,24 +78,22 @@ routine pop_psw op=9D book="POP PSW" why="OPEN: the frozen model's positions (th
     e ro seg=NBI                            ; E; (qprobe round 6) N; (F5c) NBI: no maskable interrupt or single step at the next start (f5_step)
 
 ; MOV [d16],acc (V20 MOV_DMEM_ACC 0088-008B). F1's store marker: measured 9
-routine st_dir diff=3 op=A2,A3 book="MOV dmem,acc" why="(qprobe round 6) beyond the book: a named act, the request word (Y) with the post and E on words of their own; MOV [d16],acc is `. . Y PP N` (the qprobe sacc, st runs, model_m.py ST): the write on Y + 4, N on the boundary word, E held to the write's end in the book check's machine (the on-chip timing, the post and E on words of their own), three beyond the book; was: OPEN: silicon longer than the book by one (F1-store-m2-pE-w0: S-to-S 9; a6 9), the book check's machine two more (its E held to the write's end: an on-chip store's timing); (qprobe rule 14) MOV [d16],acc is `. . Y PP2 G . . N` (the qprobe sacc, st runs): two words with no act, Y (the request word: the write due four clocks after it) with the address's first pop, the second pop with both bytes' release, the address and the datum, G (the post, waiting until the bus will be free for it on the next clock: Y + 3, the write on Y + 4), a word with no act, E with the release (N: the model's on the last word, a clock later; the write's cycle runs on both clocks, no fetch can start), the dispatch waiting for the write's last clock (rule 7): 9 at W = 0 (the book's 9); before qprobe: the post at S+5, E held to the write's end"
+routine st_dir diff=2 op=A2,A3 book="MOV dmem,acc" why="(WO42, the pace2 set f5_pj, 306 windows of MOV [d16],AW / AL and MOV AW,[d16] at 0 to 2 waits, two sessions) the cycle starts on S + 5 whenever no fetch occupies S + 5 and behind that fetch otherwise: the address, the datum and the post on one word (Y + 2), two beyond the book in the book check's machine; the fetch chained behind a fetch from S goes first (v35_bus lcb: the CH_BNEXT hold does not stand against the chain's own request); was: (qprobe round 6) beyond the book: a named act, the request word (Y) with the post and E on words of their own; MOV [d16],acc is `. . Y PP N` (the qprobe sacc, st runs, model_m.py ST): the write on Y + 4, N on the boundary word, E held to the write's end in the book check's machine (the on-chip timing, the post and E on words of their own), three beyond the book; was: OPEN: silicon longer than the book by one (F1-store-m2-pE-w0: S-to-S 9; a6 9), the book check's machine two more (its E held to the write's end: an on-chip store's timing); (qprobe rule 14) MOV [d16],acc is `. . Y PP2 G . . N` (the qprobe sacc, st runs): two words with no act, Y (the request word: the write due four clocks after it) with the address's first pop, the second pop with both bytes' release, the address and the datum, G (the post, waiting until the bus will be free for it on the next clock: Y + 3, the write on Y + 4), a word with no act, E with the release (N: the model's on the last word, a clock later; the write's cycle runs on both clocks, no fetch can start), the dispatch waiting for the write's last clock (rule 7): 9 at W = 0 (the book's 9); before qprobe: the post at S+5, E held to the write's end"
     open                                    ; OPEN: (qprobe rule 14) a word with no act
-    open                                    ; OPEN: (qprobe rule 14) a word with no act
-    pop=dl rl=x bi                          ; (qprobe round 6, C) Y: the request word (the write due four clocks after it; waits while a fetch has two clocks or more left); pop the address's low byte (0088 Q -> tmpbL)
-    pop=dh rl=2                             ; pop its high byte (0089); (qprobe rule 3) PP: both address bytes released
-    ea=DISP ra=AW d1=OPRW s1=RA             ; the address register <- the displacement; the accumulator into the write datum
-    bus=MEMW                                ; post the write (008A MEMW) (Y + 3: the write on Y + 4)
+    pop=dl                                  ; (WO46) the direct address's low byte popped a word earlier (released on the fourth word as before)
+    pop=dh rl=x bi                          ; Y: the request word (the write due four clocks after it); (WO46) its high byte popped here (a word earlier)
+    rl=2 ee                                 ; PP: both address bytes released; ee (WO46): the early end: with RAMEN 0 this word is E
+    ea=DISP ra=AW d1=OPRW s1=RA bus=MEMW    ; (WO42, the pace2 set f5_pj) the address register <- the displacement, the accumulator into the write datum and the write's post on one word (Y + 2: the write due on S + 5, behind a fetch that occupies S + 5)
     e ro bi                                 ; E: (qprobe round 9, Q23) G N: the next opcode released on the write cycle's first clock: a bus-idle word (it waits while a fetch's pin cycle runs, its last clock included); the write posted on the word before wins the bus on the first clock no fetch runs, so this word executes on that clock; an on-chip store holds it to the write's end (RAMEN)
 
 ; MOV acc,[d16] (V20 MOV_ACC_DMEM 0084-0087)
 
-routine ld_dir op=A0,A1 book="MOV acc,dmem" diff=1 why="OPEN: silicon longer than the book by one (the qprobe lacc / ld runs, F-family style: 11 at W = 0 with no fetch in the way); (qprobe rule 14) MOV acc,[d16] is `. . Y PP2 DN .` (the qprobe lacc, ld runs): two words with no act, Y (the request word: the read due four clocks after it) with the address's first pop, the second pop with both bytes' release, the address, a word with no act, the post (Y + 3), D N (F: the accumulator <- the datum; E), the dispatch: 11 at W = 0 with no fetch in the way; before qprobe: the book's 10"
+routine ld_dir op=A0,A1 book="MOV acc,dmem" why="(WO42, the pace2 set f5_pj) the read starts on S + 5 whenever no fetch occupies S + 5 and behind that fetch otherwise: the address and the post on one word (Y + 2), the book's 10; was: OPEN: silicon longer than the book by one (the qprobe lacc / ld runs, F-family style: 11 at W = 0 with no fetch in the way); (qprobe rule 14) MOV acc,[d16] is `. . Y PP2 DN .` (the qprobe lacc, ld runs): two words with no act, Y (the request word: the read due four clocks after it) with the address's first pop, the second pop with both bytes' release, the address, a word with no act, the post (Y + 3), D N (F: the accumulator <- the datum; E), the dispatch: 11 at W = 0 with no fetch in the way; before qprobe: the book's 10"
     open                                    ; OPEN: (qprobe rule 14) a word with no act
     open                                    ; OPEN: (qprobe rule 14) a word with no act
     pop=dl rl=x bi                          ; (qprobe rule 13, round 6 C) Y: the request word (the read due four clocks after it, posted three words later; waits while a fetch has two clocks or more left); pop the address's low byte (0084)
     pop=dh rl=2                             ; pop its high byte (0085); (qprobe rule 3) PP: both address bytes released
-    ea=DISP                                 ; the address register <- the displacement
-    bus=MEMR                                ; post the read (0086) (Y + 3: granted on Y + 4, or at the end of a fetch running then)
+    ea=DISP bus=MEMR                        ; (WO42, the pace2 set f5_pj) the address register <- the displacement and the read's post on one word (Y + 2: the read due on S + 5, behind a fetch that occupies S + 5)
     f wr=AW ws=OPR e ro                     ; D: F: the accumulator <- the datum (0087); E; (qprobe rule 3) N: released
 
 ; MOV [d16],imm (C6 / C7 06, the prelude's SFR stores): (MX1) mem.uasm's st_imm8 / st_imm16

@@ -115,6 +115,8 @@ module v35_useq
                                         //   AND-OR of registers): the DISP word goes to UROM_INT, not dent
     input  wire        sgo,             // (F5e) an interrupt is taken at a string's take point (a TKI
                                         //   word; v35_intc: an AND-OR of registers): the word's target
+    input  wire        ramen,           // (WO46) PRC bit 6 (v35_sfr's register): the internal RAM
+                                        //   enabled; RAMEN 0 marks the early end (below)
     // (MX5c) tick B: the next values of the stall's inputs (the D nets of their ce_a registers,
     // as they stand after the coming ce_a): the loader's, the datapath's, the bus unit's
     input  wire        q_stall_nx,
@@ -137,13 +139,16 @@ module v35_useq
     output wire        w_erep,          // (F5d) the word's derived bit (a register): e && ea == EA_REP
     output wire        w_erep_nx,       // ... tick B: the next word's
     output wire        ex,              // the word executes this clock (tick A)
+    output wire        w_fa,            // (WO47) the word is an access wait (`fa`; a register beside
+                                        //   the word): an F word that takes no datum (the EU's opr_v)
     output reg         ex_b,            // ... registered at ce_b (tick B, ce_a)
     // (step B) the take points and acts the interrupt / service unit (v35_intc) reads, named for
     // what they are (each an AND of the registered outcome and the word's fields or derived
     // bits): tick A
     output wire        x_disp,          // the dispatch word executes: an instruction boundary
     output wire        x_tki,           // a TKI word executes: a string's take point
-    output wire        x_end,           // an E word executes (the instruction's last word) ...
+    output wire        x_end,           // (WO38) the instruction's look (below): the word releasing
+                                        //   the next opcode, held open to the dispatch ...
     output wire        x_nb,            // ... marking its end no boundary (a prefix, EI, DI, a
                                         //   segment register's load: `nb`)
     output wire        x_nbi,           // ... dropping the interrupt arms (POP PSW, RETI, FINT:
@@ -228,21 +233,87 @@ module v35_useq
     // reads as RS_NONE's address 0: no gate in front of the early read); of the late fields only
     // the one-bit facts tick B reads, each as its field's code: d1 = OPRW for KW (the EU's k_nx),
     // bus = MEMR for POST (the EU's post flop); every other late field 0
+    // (WO46, README "WO46") the early end. With the internal RAM disabled (RAMEN 0) the end of a
+    // data-access routine (the next opcode's pop E and the dispatch) rides on its last two words:
+    // a word marked for it is the routine's E word (the next opcode popped and released), and the
+    // word executed after it is the dispatch word whatever its own acts (a store's datum and
+    // post, a read-modify-write's Z, a compare's word with no act); the routine's own E word and
+    // dispatch behind them are then not reached. Two free codes of the K field mark it (uasm `ee`):
+    //   vk alone (no bi, rl not x) on a word whose SEQ is NEXT, JMP, CALL, RET (the layout's forms of
+    //     NEXT) or LOOP (vk is otherwise SR_VEC's
+    //     on a vector word, SEQ VEC or TRAP; (WO47) on a posting word the mode post p1's): a plain
+    //     word; on a LOOP word only on the loop's exit (the counter at 1: the loop body loads no
+    //     counter, uasm), an E word being followed by its dispatch word alone
+    //   nb with bi on a word that is not E (nb is otherwise an E word's, or the CH_BNEXT mark of a
+    //     word with no bus-wait kind): a bus-idle word, which keeps its wait (E with bi: G N)
+    // The forced word is an ordinary E word to every reader (`e`, `ro`; nb cleared). With RAMEN 1
+    // no term below is 1 and the word runs as it reads (vk alone and nb with bi have no other
+    // meaning: wk_bn below excludes bi)
+    reg [8:0]  cnt = 9'd0;                  // the loop counter (declared here: the early end reads it)
+    wire        ee_v = kk[4] && !kk[5] && kk[2:1] != 2'd3 && !e_post        // (WO47) vk on a post: p1
+                       && (s5 == L40_SQ_NEXT || s5 == L40_SQ_JMP || s5 == L40_SQ_CALL || s5 == L40_SQ_RET
+                           || (s5 == L40_SQ_LOOP && cnt == 9'd1));
+    wire        ee_b = kk[6] && kk[5] && !kk[8];
+    // ((WO47, round 4) work order 46's mode branch, a JC on DN with vk entering REP STM's and REP
+    // MOVBK's RAMEN 0 bodies, is withdrawn with those bodies: the two routines run one body in both
+    // modes, user ruling 2026-11-24)
+    wire        ee_nx = (ee_v || ee_b) && !ramen;
+    // (WO47, README "WO47") three more free codes of the K field, each read with RAMEN:
+    //   `fa`, the access wait: f with the flush bit (a FLUSH word never waits, uasm). With RAMEN 1 an
+    //     F word (it waits for its request's cycle as F does) that takes nothing: `w_fa` tells the EU
+    //     to leave the datum-valid flag for the F word behind it that takes the datum; with RAMEN 0
+    //     a plain word. Never a FLUSH word
+    //   `p1`, a posting word with vk: it posts with RAMEN 1 only
+    //   `p0`, a posting word with the flush bit (not f): it posts with RAMEN 0 only (never a FLUSH)
+    // A masked post is a word with no post to every reader: the early POST bit (the EU's post
+    // flop, the slot stall), the late bus field (pm_q below). With RAMEN 1 the access wait is the
+    // F word it replaced and a p0 word a word with no act; uasm checks on the packed image that
+    // each decode selects exactly the words marked with it
+    wire        fa_c = kk[7] && kk[0];
+    wire        e_pm = e_post && ((kk[4] && !ramen) || (kk[0] && !kk[7] && ramen));
+    wire        e_post_m = e_post && !e_pm;
+    reg         pm_q = 1'b0;                // the word now is a mode post masked in this mode
+    reg         fa_q = 1'b0;                // the word now carries the access wait's code
+    always_ff @(posedge clock)
+        if (!reset_n || ce_a) begin
+            pm_q <= e_pm;
+            fa_q <= fa_c;
+        end
+    assign w_fa = fa_q;
+    reg         ee_q = 1'b0;                // the word now is an early-end word (RAMEN 0)
+    reg         ed_q = 1'b0;                // the word now is its dispatch word
+    wire        ed_nx = (ee_q && ex) || (ed_q && !ex);     // the word read now follows it (or is it still, stalled): the dispatch
+    always_ff @(posedge clock) begin
+        if (!reset_n) begin
+            ee_q <= 1'b0;
+            ed_q <= 1'b0;
+        end else if (ce_a) begin
+            ee_q <= ee_nx;
+            ed_q <= ed_nx;
+        end
+    end
     v35_uword_t wnx;
     always_comb begin
         wnx = '0;
         {wnx.e, wnx.f, wnx.nb, wnx.bi, wnx.vk, wnx.ro} = kk[8:3];
+        if (ee_nx) begin
+            wnx.e = 1'b1;
+            wnx.ro = 1'b1;
+            wnx.nb = 1'b0;
+        end
         wnx.rl = v35_rl_e'(kk[2:1]);
-        wnx.flush = kk[0];
+        wnx.flush = kk[0] && !kk[7] && !e_post;    // (WO47) not fa's, not p0's
+        if (fa_c && !ramen)
+            wnx.f = 1'b0;                   // (WO47) the access wait with RAMEN 0: a plain word
         wnx.pop = v35_pop_e'(rpp);
         wnx.wid = v35_wid_e'(rwd);
         wnx.ra = v35_rsel_e'(rra);
         wnx.rb = v35_rsel_e'(rrb);
-        wnx.seq = v35_seq_e'(e_seq);
+        wnx.seq = ed_nx ? SQ_DISP : v35_seq_e'(e_seq);
         wnx.cond = v35_cond_e'(s5[4] ? s5[2:0] : 3'd0);
         wnx.tgt = e_tgt;
         wnx.d1 = e_kw ? MD_OPRW : MD_NONE;
-        wnx.bus = e_post ? BQ_MEMR : BQ_NONE;
+        wnx.bus = e_post_m ? BQ_MEMR : BQ_NONE;
     end
     assign word_nx = wnx;
     // the tables' addresses by the word's form (layout 2.4; uasm l40_table_addr): N (no register,
@@ -291,6 +362,8 @@ module v35_useq
         {word.alu, word.ax, word.ay, word.wf, word.cnt} = xq;
         {word.d1, word.s1, word.d2, word.s2, word.wr, word.ws, word.ea, word.bus, word.seg,
          word.pfx, word.susp, word.halt, word.ist} = yq;
+        if (pm_q)
+            word.bus = BQ_NONE;             // (WO47) the mode post masked in this mode
     end
     // (MX5) the word's derived bits (the field compares the stall terms and the take points
     // read), decoded from the next word's read data in tick B and registered with the word
@@ -317,7 +390,6 @@ module v35_useq
     assign w_erep = pd.erep;
 
     reg [UADDR_W-1:0] retr = '0;
-    reg [8:0]  cnt = 9'd0;
     initial halted = 1'b0;
 
     // ------------------------------------------------------------ tick A: the stalls
@@ -375,7 +447,26 @@ module v35_useq
     // (step B) the take points and acts (v35_top's glue before: the same terms)
     assign x_disp = ex && pd.disp;
     assign x_tki = ex && pd.tki;
-    assign x_end = ex && word.e;
+    // (WO38) `x_end` is the instruction's look: the clock the controller samples the request
+    // line and NMI (validation/v35s/passage.py third and fourth probes, RESULTS3 Q2 / RESULTS4:
+    // one fixed clock of the instruction's own routine, the end of its execution). It is the
+    // word that releases the next opcode (`ro`: the E word unless the routine releases it
+    // earlier, NOP / XCH AW,r / CVTBW / CMPM / the bit ops' register forms; uasm.py gives every
+    // path one `ro` before or on its E). When the release is the E word and the dispatch word
+    // behind it is held, the look stays open through the held clocks (`lk_o`) while nothing of
+    // the routine's own is on the bus: no request of the EU's outstanding (`rq_busy`: a
+    // store's, PUSH's, an on-chip store's write, with its wait states and the timer grid's)
+    // and the held word posts nothing (OUT's I/O write is posted on its dispatch word). So a
+    // routine whose last act is its E word (INC, MULU, DIVU, a shift, a read, BR) is looked at
+    // up to its dispatch, a store one clock in front of its write's end however long the wait,
+    // NOP / XCH two clocks and CVTBW one in front of the E word. No opcode is named: the marks
+    // are the ROM's `ro` and `e` fields and the bus unit's request slot
+    // (WO39) A dispatch that follows no E word (`redisp`: the DMA routine's end, the
+    // interrupted opcode dispatched again from the queue kept) is looked at on the word in
+    // front of it (the service's last word: `pd_nx.disp` with this word not an E word); every
+    // other dispatch word follows its E word
+    reg        lk_o = 1'b0;
+    // (x_end is assigned below pd_nx, the next word's derived bits)
     assign x_nb = ex && word.e && word.nb;
     assign x_nbi = ex && word.e && word.seg == SG_NBI;
     assign x_flush = ex && word.flush;
@@ -427,14 +518,19 @@ module v35_useq
     // (`+v35_chk`)
     v35_upre_t pd_nx;
     always_comb begin
-        pd_nx.post = e_post;
-        pd_nx.disp = s5[4:1] == L40_SQ_DISP[4:1];
+        // (WO47, round 4) the slot's stall reads a p1 word as posting in both modes: with RAMEN 0 it
+        // posts nothing but is still the request's place and waits for the slot there; the cycle is
+        // posted by the p0 word behind it. A p0 word with RAMEN 1 neither posts nor waits
+        pd_nx.post = e_post && !(kk[0] && !kk[7] && ramen);
+        pd_nx.disp = s5[4:1] == L40_SQ_DISP[4:1] || ed_nx;
         pd_nx.dispm = 1'b0;                 // (qprobe round 17) DISPM withdrawn
         pd_nx.erep = kk[8] && s5[0];        // an E word's SEQ is NEXT, EREP or JMP (uasm)
         pd_nx.tki = s5[4:1] == L40_SQ_TKI0[4:1];
     end
     assign w_dispm_nx = pd_nx.dispm;
     assign w_disp_nx = pd_nx.disp;
+    assign x_end = (ex && word.ro) || (lk_o && pd.disp && !ex && !rq_busy && !pd.post)
+                   || (ex && !word.e && pd_nx.disp);       // (WO39) the redisp's look (above)
     assign w_erep_nx = pd_nx.erep;
     // (consol) the next word's kind for the bus unit's pace
     // (r24, work order 20 A4, Q111) a bus-idle word that releases a byte (bi, no vk, not FLUSH, rl 1 /
@@ -453,7 +549,7 @@ module v35_useq
     // presents the kind's free code flush with alt and no bi (the strict word has bi; a FLUSH
     // word never carries vk), so the bus unit can keep the fetch chained behind a write's fetch
     // from starting on the clock this word executes
-    wire        wk_bn = word_nx.nb && !word_nx.e;
+    wire        wk_bn = word_nx.nb && !word_nx.e && !word_nx.bi;     // (WO46) nb with bi: the early end's mark
     assign wk_nx.flush = word_nx.flush || wk_st || wk_bn;
     assign wk_nx.rlx = word_nx.rl == RL_X;
     // (qprobe round 21, spec 10 A1 / Q42's second half, C_NOCH) the commit word that releases a
@@ -648,6 +744,7 @@ module v35_useq
             cnt <= 9'd0;
             sp <= 1'b0;
             halted <= 1'b0;
+            lk_o <= 1'b0;
         end else if (ce_a) begin
             upc <= upc_n;
             cnt <= cnt_n;
@@ -657,6 +754,12 @@ module v35_useq
             else if (ex_b && word.seq == SQ_DISP && dc_b)
                 retr <= dr_b;      // (MX1) the dispatch's call of an EA head
             halted <= (halted || (ex_b && word.halt)) && !wake;     // (F3) the release
+            // (WO38) the look held open from an E word that releases the next opcode (not a
+            // no-boundary E: nb) to its dispatch word's execution
+            if (ex_b && word.e)
+                lk_o <= word.ro && !word.nb;
+            else if (ex_b && pd.disp)
+                lk_o <= 1'b0;
         end
     end
 
@@ -711,6 +814,14 @@ module v35_useq
                 $display("v35 chk: useq: the registered stall outcome differs at %0t", $time);
         end
     end
+    // (WO47, round 4) the derived bits of the word now: a p1 word masked with RAMEN 0 (pm_q with vk)
+    // still reads as posting for the slot (pd_nx.post)
+    v35_upre_t pre_w;
+    always_comb begin
+        pre_w = pre(word);
+        if (pm_q && word.vk)
+            pre_w.post = 1'b1;
+    end
     always @(posedge clock) begin
         if (chk_on && reset_n && ce_a) begin
             // (qprobe round 17) the DISPM source is withdrawn (no routine had one; uasm rejects it)
@@ -719,7 +830,7 @@ module v35_useq
                 if (chk_n <= 20)
                     $display("v35 chk: useq: a DISPM word executed at %0t (the source is withdrawn)", $time);
             end
-            if (upc_ab !== upc_n || pd !== pre(word) || ra_ab !== ra_rb) begin
+            if (upc_ab !== upc_n || pd !== pre_w || ra_ab !== ra_rb) begin
                 chk_n = chk_n + 1;
                 if (chk_n <= 20)
                     $display("v35 chk: useq: the ROM's address or the derived bits differ at %0t", $time);
@@ -776,9 +887,57 @@ module v35_useq
     end
     wire [95:0] rw_ref = {r2, r1, r0};
     wire [95:0] qw_ref = {q2, q1, q0};
-    v35_uword_t nx_ref, w_ref;
-    assign nx_ref = v35_uword_t'(rw_ref[UWORD_BITS-1:0]);
-    assign w_ref = v35_uword_t'(qw_ref[UWORD_BITS-1:0]);
+    reg         ramen_c = 1'b1;             // RAMEN as the word register has it (the checker's)
+    always @(posedge clock)
+        if (!reset_n || ce_a)
+            ramen_c <= ramen;
+    v35_uword_t nx_raw, w_raw, nx_ref, w_ref;
+    v35_upre_t  pd_ref;
+    assign nx_raw = v35_uword_t'(rw_ref[UWORD_BITS-1:0]);
+    assign w_raw = v35_uword_t'(qw_ref[UWORD_BITS-1:0]);
+    // (WO46) the reference with the early end's forcing (RAMEN 0): the E word's e / ro / nb, its
+    // dispatch word's seq
+    always_comb begin
+        nx_ref = nx_raw;
+        w_ref = w_raw;
+        if (ee_nx) begin
+            nx_ref.e = 1'b1;
+            nx_ref.ro = 1'b1;
+            nx_ref.nb = 1'b0;
+        end
+        if (ed_nx)
+            nx_ref.seq = SQ_DISP;
+        if (ee_q) begin
+            w_ref.e = 1'b1;
+            w_ref.ro = 1'b1;
+            w_ref.nb = 1'b0;
+        end
+        if (ed_q)
+            w_ref.seq = SQ_DISP;
+        // (WO47) the access wait and the mode posts, decoded from the reference's own fields
+        // (the next word with RAMEN, the word now with RAMEN as it was loaded: ramen_c)
+        nx_ref = ref_mode(nx_ref, ramen);
+        w_ref = ref_mode(w_ref, ramen_c);
+        // (WO47, round 4) the derived POST bit the slot reads: a p1 word's in both modes
+        pd_ref = pre(nx_ref);
+        if (pre(nx_raw).post && nx_raw.vk && !ramen)
+            pd_ref.post = 1'b1;
+    end
+    function automatic v35_uword_t ref_mode(input v35_uword_t w, input logic rm);
+        ref_mode = w;
+        if (w.f && w.flush) begin               // fa: never a FLUSH; F with RAMEN 1 only
+            ref_mode.flush = 1'b0;
+            if (!rm)
+                ref_mode.f = 1'b0;
+        end else if (pre(w).post && w.vk) begin // p1: posts with RAMEN 1 only
+            if (!rm)
+                ref_mode.bus = BQ_NONE;
+        end else if (pre(w).post && w.flush) begin  // p0: posts with RAMEN 0 only, never a FLUSH
+            ref_mode.flush = 1'b0;
+            if (rm)
+                ref_mode.bus = BQ_NONE;
+        end
+    endfunction
     wire       kw_ref = nx_ref.d1 == MD_OPRW || nx_ref.d2 == MD_OPRW;
     always @(posedge clock) begin
         if (chk_on) begin
@@ -790,7 +949,7 @@ module v35_useq
                              upc, $time);
             end
             // the early facts of tick B
-            if (pd_nx !== pre(nx_ref) || (e_kw && !kw_ref)
+            if (pd_nx !== pd_ref || (e_kw && !kw_ref)
                 || {wnx.e, wnx.f, wnx.nb, wnx.bi, wnx.vk, wnx.ro, wnx.rl, wnx.flush, wnx.pop, wnx.wid,
                     wnx.seq, wnx.cond, wnx.tgt}
                    !== {nx_ref.e, nx_ref.f, nx_ref.nb, nx_ref.bi, nx_ref.vk, nx_ref.ro, nx_ref.rl,

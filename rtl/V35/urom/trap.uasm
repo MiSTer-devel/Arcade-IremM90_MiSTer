@@ -168,9 +168,16 @@ routine intr why="OPEN: silicon longer than the book (measured, the extra words 
 ; request word (xfer.uasm brk_y), entered so that the first cycle starts 16 clocks after the
 ; boundary (INT 3's: 12; three words more of entry); tmpc holds the interrupted instruction's
 ; start (pushed last), the address register the vector's address
+; (WO43) the acknowledge proper (the source's IF cleared, its level set in ISPR, NMI's request
+; cleared, the in-service scan restarted: v35_intc `ak_l`) is the take's second IVEC word, the
+; entry's word on the boundary + 10 (V0 - 6 in the core's clocks): passage11 (f5_pl / pn / pq /
+; po), silicon's level-0 clock two scan clocks behind it and the request flag's clear beside it.
+; The first IVEC (above) only names the kind and the vector (the branches); a macro service
+; clears its IF there (its only IVEC); the bank switch acknowledges on xfer_dma.uasm's jump to
+; bsw_i, a clock earlier (passage11 pr_bank); INT's entry (int_a) and the single step have none
 iv_c: d1=ADDR s1=SIG                        ; the vector's address (IVEC's or the INT acknowledge's) into the address register
-    open call=w5                            ; OPEN: (qprobe round 12) six words with no act (the call and the shared delay's 5)
-    open jmp=brk_y                          ; OPEN: (qprobe round 12) a word with no act; INT 3's request word (the eleventh: the cycle 16 clocks after the boundary)
+    open call=w4                            ; OPEN: (qprobe round 12) five words with no act (the call and the shared delay's 4)
+    alu=IVEC jmp=iv_t                       ; (WO43) the acknowledge (the take's second IVEC: the source's IF cleared, its level set in ISPR, NMI's request cleared, the scan restarted; SIGMA as the first's): the boundary + 10, V0 - 6 (passage11); then INT 3's request word (zz_late.uasm iv_t: the cycle 16 clocks after the boundary)
 
 ; ---- (F3b) INT: the acknowledge (silicon, f3_int: two /INTAK pulses, no strobe, the vector on
 ; D7-D0; the harness answers both), the second's byte the vector; then the vectored entry (no
@@ -191,9 +198,20 @@ dve: trap d1=TC s1=PC d2=TB s2=VEC vec=DIV   ; the divide error raised (the func
     jmp=fpo_c                               ; the push of the PSW (CITF) and the common entry
 
 ; ---- (F3) FINT (0F 92): the highest-priority level in service cleared in ISPR (f3_prio: FINT
-; with 24h in service leaves 20h, then 00h; with none, nothing)
-routine fint op=92 page=0f book="FINT" why="(F3) FINT: the controller's ISPR (f3_prio); function only"
-    alu=FINT e seg=NBI                      ; ISPR: the highest-priority level cleared; E; (F5c) NBI: no maskable interrupt or single step at the next start (f5_step)
+; with 24h in service leaves 20h, then 00h; with none, nothing). (WO41) Silicon's FINT is two
+; steps of one shape (passage9, f5_pk_*: 520 of 520 windows, 0 to 4 waits, the level in service
+; not entering): each step is a word and a word held while a fetch cycle that started on the
+; first word's clock runs (two clocks with no such fetch, else to that cycle's end). Step 1 runs
+; from FINT's first word; FINT's second byte is released on that word (the loader's page-byte
+; release on the routine's first word) and the next opcode not before step 2's E word, so a fetch
+; the release starts from an idle bus starts on step 2's first clock. Step 2 is the E word and the
+; dispatch word (the boundary's wait). The step-1 hold is the V word's wait (a fetch running then,
+; not on its last clock), the same wait the dispatch word has for a fetch. No ISPR term, no
+; constant a wait, no bus hold. Replaces work order 40's six-clock routine.
+routine fint op=92 page=0f book="FINT" diff=2 why="(F3) FINT: the controller's ISPR (f3_prio); (WO41) silicon longer than the book (measured: silicon's two steps (passage9 RESULTS, the rule: each a word and a word held while a fetch started on the first word's clock runs; 4 clocks with no fetch, the book 2): step 1 the clear and V's wait, step 2 E and the dispatch)"
+    alu=FINT                                ; (WO41) step 1, first word: FINT's second byte released (the page byte's release on the routine's first word); the controller clears the highest-priority level in service
+    rl=x bi alt                             ; (WO41) step 1, second word: held while a fetch that started on the first word's clock runs, not on its last clock (V's wait); no byte released
+    e ro seg=NBI                            ; (WO41) step 2: E (the next opcode released: a fetch it starts from an idle bus starts now); the dispatch word follows with the boundary's wait; (F5c) NBI: no maskable interrupt or single step at the next start (f5_step)
 
 ; ---- (F3) 0F 9A: vector 1 with the next instruction's offset pushed (F2b's undefined series;
 ; f3_trap op_0f9a: the PSW pushed as it stands, IE and BRK cleared)
