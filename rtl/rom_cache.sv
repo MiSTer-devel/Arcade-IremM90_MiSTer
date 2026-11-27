@@ -16,7 +16,7 @@ module rom_cache(
     input               read,
     input [18:0]        rom_word_addr,
     output [15:0]       rom_data,
-    output reg          rom_ready
+    output              rom_ready
 );
 
 localparam CACHE_WIDTH = 8;
@@ -43,6 +43,13 @@ end
 enum { IDLE, CACHE_CHECK, SDR_WAIT } state = IDLE;
 reg read_req, read_ack;
 reg prev_reset;
+
+// rom_ready is low from the clock a read starts until its line is known to be in cache_line: the
+// clock after the start on a hit (the tag check), or once the fill is done on a miss. `checked`
+// holds it high for the rest of the read.
+reg checked;
+wire hit = cached_tag == tag;
+assign rom_ready = ~read | checked | (state == CACHE_CHECK && hit);
 always_ff @(posedge clk) begin
     
     cache_line <= cache_data[index];
@@ -50,27 +57,28 @@ always_ff @(posedge clk) begin
     
     prev_reset <= reset;
     
+    if (~read) checked <= 0;
+
     if (reset) begin
-        rom_ready <= 1;
+        checked <= 0;
         state <= IDLE;
         if (~prev_reset) version <= version + 2'd1;
     end else if (ce) begin
-        if (read && state == IDLE) begin
+        if (read && ~checked && state == IDLE) begin
             state <= CACHE_CHECK;
         end else if (state == CACHE_CHECK) begin
-            if (cached_tag == tag) begin
+            if (hit) begin
                 state <= IDLE;
-                rom_ready <= 1;
+                checked <= read;
             end else begin
                 sdr_addr <= { REGION_CPU_ROM.base_addr[24:20], rom_word_addr[18:2], 3'b000 };
                 read_req <= ~read_req;
-                rom_ready <= 0;
                 state <= SDR_WAIT;
             end
         end else if (state == SDR_WAIT) begin
             if (read_req == read_ack) begin
                 cache_tag[index] <= tag;
-                rom_ready <= 1;
+                checked <= read;
                 state <= IDLE;
             end
         end

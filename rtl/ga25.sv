@@ -28,12 +28,13 @@ module GA25(
     input reset,
 
     input mem_cs,
+    input cpu_cycle,    // a VRAM bus cycle, from its start (/MREQ) to its end
     input mem_wr,
     input mem_rd,
     input io_wr,
     input io_rd,
 
-    output busy,
+    output mem_ready,
 
     input [15:0] addr,
     input [15:0] cpu_din,
@@ -167,8 +168,15 @@ reg [47:0] control_restore[2];
 
 reg rowscroll_active;
 
-assign busy = |cpu_access_rq;
+wire busy = |cpu_access_rq;
 reg access_taken;
+
+// The CPU's VRAM cycles have a slot each 16 ce (mem_cyc 14). A cycle, read or write, is held
+// (READY low) until the second slot point after it starts, as on the board: served at its first
+// slot, released one slot later. A read also waits for its datum. A write's strobe falls after
+// the release, so it is posted, and written at the next slot.
+reg [1:0] cpu_cycle_slots;
+assign mem_ready = cpu_cycle_slots == 2'd2 & ~(mem_rd & (~access_taken | busy));
 
 assign ce_pix = ce & ~mem_cyc[0];
 
@@ -211,6 +219,9 @@ always_ff @(posedge clk) begin
         end
         
         vram_we <= 0;
+
+        if (~cpu_cycle) cpu_cycle_slots <= 2'd0;
+        else if (ce && mem_cyc == 4'd14 && cpu_cycle_slots != 2'd2) cpu_cycle_slots <= cpu_cycle_slots + 2'd1;
 
         if (ce) begin
             obj_sel <= 3'b000;
