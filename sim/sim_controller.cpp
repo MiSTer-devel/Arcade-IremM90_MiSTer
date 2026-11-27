@@ -327,6 +327,102 @@ ControllerResult<SimStatus> SimController::GetStatus() const
     return ControllerResult<SimStatus>::Success(status);
 }
 
+ControllerResult<EmptyResult> SimController::SetSdramLatency(const std::string &channel, uint64_t fixed,
+                                                            uint64_t jitter)
+{
+    auto initResult = EnsureInitialized();
+    if (!initResult.ok)
+        return initResult;
+    int ch;
+    if (channel == "cpu")
+        ch = 2;
+    else if (channel == "gfx")
+        ch = 0;
+    else
+        return ControllerResult<EmptyResult>::Failure("bad_request", "channel must be \"cpu\" or \"gfx\"");
+    gSimCore.SetSdramLatency(ch, (int)fixed, (int)jitter);
+    return ControllerResult<EmptyResult>::Success({});
+}
+
+ControllerResult<EmptyResult> SimController::DebugLinkStart(uint32_t deviceAddr)
+{
+    auto initResult = EnsureInitialized();
+    if (!initResult.ok)
+        return initResult;
+    gSimCore.DebugLinkStart(deviceAddr);
+    return ControllerResult<EmptyResult>::Success({});
+}
+
+ControllerResult<EmptyResult> SimController::DebugLinkStop()
+{
+    auto initResult = EnsureInitialized();
+    if (!initResult.ok)
+        return initResult;
+    gSimCore.DebugLinkStop();
+    return ControllerResult<EmptyResult>::Success({});
+}
+
+ControllerResult<EmptyResult> SimController::DebugLinkWrite(const std::vector<uint8_t> &data)
+{
+    auto initResult = EnsureInitialized();
+    if (!initResult.ok)
+        return initResult;
+    gSimCore.DebugLinkWrite(data);
+    return ControllerResult<EmptyResult>::Success({});
+}
+
+ControllerResult<DebugLinkReadResult> SimController::DebugLinkRead(uint32_t maxBytes, uint32_t minBytes,
+                                                                  uint64_t timeoutTicks)
+{
+    auto initResult = EnsureInitialized();
+    if (!initResult.ok)
+        return ControllerResult<DebugLinkReadResult>::Failure(initResult.errorCode, initResult.errorMessage);
+    DebugLinkReadResult result;
+    result.mData = gSimCore.DebugLinkRead(maxBytes, minBytes, timeoutTicks);
+    return ControllerResult<DebugLinkReadResult>::Success(result);
+}
+
+ControllerResult<RomReadCheckResult> SimController::GetRomReadCheck(bool reset)
+{
+    auto initResult = EnsureInitialized();
+    if (!initResult.ok)
+        return ControllerResult<RomReadCheckResult>::Failure(initResult.errorCode, initResult.errorMessage);
+    const SimCore::RomReadCheck &c = gSimCore.mRomReadCheck;
+    RomReadCheckResult r;
+    r.mChecked = c.checked;
+    r.mMismatches = c.mismatches;
+    r.mMaxDeferredCe = c.maxDeferredCe;
+    r.mMinReadAge = c.minReadAge;
+    r.mFirstTick = c.firstTick;
+    r.mFirstAddr = c.firstAddr;
+    r.mFirstGot = c.firstGot;
+    r.mFirstExpected = c.firstExpected;
+    if (reset)
+        gSimCore.mRomReadCheck = {};
+    return ControllerResult<RomReadCheckResult>::Success(r);
+}
+
+ControllerResult<WriteStatsResult> SimController::GetWriteStats(bool reset)
+{
+    auto initResult = EnsureInitialized();
+    if (!initResult.ok)
+        return ControllerResult<WriteStatsResult>::Failure(initResult.errorCode, initResult.errorMessage);
+    const SimCore::WriteStats &w = gSimCore.mWriteStats;
+    WriteStatsResult r;
+    r.mCounts = w.counts;
+    r.mGa25 = w.ga25;
+    r.mIoWrites = w.ioWrites;
+    r.mTicks = w.ticks;
+    if (reset)
+    {
+        gSimCore.mWriteStats.counts.clear();
+        gSimCore.mWriteStats.ga25.clear();
+        gSimCore.mWriteStats.ioWrites = 0;
+        gSimCore.mWriteStats.ticks = 0;
+    }
+    return ControllerResult<WriteStatsResult>::Success(r);
+}
+
 ControllerResult<CpuState> SimController::GetCpuState() const
 {
     auto initResult = EnsureInitialized();

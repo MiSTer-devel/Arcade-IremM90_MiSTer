@@ -32,8 +32,41 @@ public -module "v35_eu" -var "ds1"
 public -module "v35_regram" -var "ae"
 public -module "v35_regram" -var "ao"
 public -module "v35_top" -var "ir_addr_c"
+// the processor, wait and refresh control registers, for signal.read
+public -module "v35_sfr" -var "prc"
+public -module "v35_sfr" -var "wtc"
+public -module "v35_sfr" -var "rfm"
+
+// ROM read check (SimCore::CheckRomRead): the V35's read-datum register load and the
+// ROM read it takes, compared with the SDRAM's copy of the ROM
+public -module "v35_bus" -var "done_ld"
+public -module "v35_bus" -var "n_internal"
+public -module "m90" -var "cpu_rom_read"
+public -module "m90" -var "cpu_rom_addr"
+public -module "m90" -var "cpu_mem_in"
+public -module "m90" -var "deferred_ce"
+// write statistics (SimCore::CountWrite): the write strobes, address and byte enable
+public -module "m90" -var "MWR"
+public -module "m90" -var "IOWR"
+public -module "m90" -var "cpu_mem_addr"
+public -module "m90" -var "cpu_n_ube"
+// GA25 cycles (SimCore::CountWrite): the cycle, the GA25's READY, the CPU's clock enable, and
+// the secure mode's opcode table (to name the instruction)
+public -module "m90" -var "cpu_ga25_cycle"
+public -module "m90" -var "ga25_mem_ready"
+public -module "m90" -var "ce_cpu"
+public -module "v35_queue" -var "tt0"
+public -module "v35_bus" -var "req_v"
+public -module "v35_bus" -var "req_ack"
+// debug link: the sim patches rom_cache's copy of the PicoROM registers
+public -module "rom_cache" -var "cache_data"
+public -module "rom_cache" -var "cache_tag"
+public -module "rom_cache" -var "version"
 
 // nuBoard's waivers for the core files (rtl/V35, from v35_lint.vlt)
 lint_off -rule UNUSEDSIGNAL -file "*/V35/*"
 lint_off -rule UNUSEDPARAM -file "*/V35/*"
 lint_off -rule VARHIDDEN -file "*/V35/v35_sfr.sv"
+// v35_top's prefetch queue instance is named `queue` (a C++ word); the symbol table's name for it
+// is mangled, which only the tt0 read in SimCore::InstructionBytes sees
+lint_off -rule SYMRSVDWORD -file "*/V35/v35_top.sv"

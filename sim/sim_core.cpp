@@ -12,6 +12,7 @@
 #include "sim_video.h"
 #include "sim_audio_capture.h"
 
+#include <algorithm>
 #include <cstring>
 #include <cstdio>
 
@@ -133,6 +134,15 @@ TickResult SimCore::TickOneCycle()
         mTop->ddr_read_complete = readComplete;
     }
 
+    CheckRomRead();
+    CountWrite();
+
+    // the V35 loads a datum from a CPU ROM read at this clock's edge (see CheckRomRead)
+    const auto &m90 = mTop->rootp->vlSymsp->TOP__sim_top__m90_inst;
+    const auto &bus = mTop->rootp->vlSymsp->TOP__sim_top__m90_inst__v35__core__bus;
+    const bool romLoad = bus.done_ld && !bus.n_internal && m90.cpu_rom_read;
+    const uint32_t romAddr = m90.cpu_rom_addr;
+
     // One tick = one clk_sys (40MHz) period = three clk_ram (120MHz) periods.
     // Both clocks come from the same PLL, phase aligned: they rise together at
     // step 0.
@@ -156,6 +166,8 @@ TickResult SimCore::TickOneCycle()
         if (mTfp)
             mTfp->dump(mContextp->time());
     }
+
+    DebugLinkTick(romLoad, romAddr);
 
     mVideo->Clock(mTop->ce_pixel != 0, mTop->hblank != 0, mTop->vblank != 0, mTop->red, mTop->green, mTop->blue);
 
@@ -182,6 +194,276 @@ TickResult SimCore::TickOneCycle()
     }
 
     return {TickStopReason::COMPLETED, 1};
+}
+
+// Runs before the clk_sys posedge, so the signals are the values that edge samples: when the
+// V35's datum register loads from the pins during a ROM read, the word must be the ROM's.
+void SimCore::CheckRomRead()
+{
+    const auto &m90 = mTop->rootp->vlSymsp->TOP__sim_top__m90_inst;
+    const auto &bus = mTop->rootp->vlSymsp->TOP__sim_top__m90_inst__v35__core__bus;
+    RomReadCheck &c = mRomReadCheck;
+    if (m90.deferred_ce > c.maxDeferredCe)
+        c.maxDeferredCe = m90.deferred_ce;
+    c.readAge = m90.cpu_rom_read ? c.readAge + 1 : 0;
+    if (!bus.done_ld || bus.n_internal || !m90.cpu_rom_read)
+        return;
+    if (c.readAge < c.minReadAge)
+        c.minReadAge = c.readAge;
+    uint32_t addr = m90.cpu_rom_addr & 0xffffe;
+    uint16_t expected = mSDRAM->ReadWord(addr);
+    c.checked++;
+    if (m90.cpu_mem_in == expected)
+        return;
+    if (c.mismatches++ == 0)
+    {
+        c.firstTick = mTotalTicks;
+        c.firstAddr = addr;
+        c.firstGot = m90.cpu_mem_in;
+        c.firstExpected = expected;
+    }
+}
+
+void SimCore::CountWrite()
+{
+    const auto &m90 = mTop->rootp->vlSymsp->TOP__sim_top__m90_inst;
+    WriteStats &w = mWriteStats;
+    w.ticks++;
+    if (m90.IOWR && !w.prevIowr)
+        w.ioWrites++;
+    if (m90.MWR && !w.prevMwr)
+    {
+        const uint32_t a = m90.cpu_mem_addr;
+        const int field = a >= 0xc0000 ? 6 : a >> 17;
+        const char *region = (a >> 16) == 0xa ? "ram" : (a >> 16) == 0xd ? "vram" : (a >> 16) == 0xe ? "palette" : "other";
+        const char *lanes = (a & 1) ? "hi" : m90.cpu_n_ube ? "lo" : "word";
+        w.counts["field" + std::to_string(field) + " " + region + " " + lanes]++;
+    }
+    w.prevMwr = m90.MWR;
+    w.prevIowr = m90.IOWR;
+
+    // the instruction making a cycle is the one at its request: by the time the cycle starts on
+    // the pins the EU may have moved on
+    const auto &bus = mTop->rootp->vlSymsp->TOP__sim_top__m90_inst__v35__core__bus;
+    if (bus.req_v && (!w.prevReqV || w.prevReqAck))
+        w.reqPc = GetCpuLinearPc();
+    w.prevReqV = bus.req_v;
+    w.prevReqAck = bus.req_ack;
+
+    // a GA25 cycle: count the CPU's clock enables (two a CPU clock) while READY is low
+    if (m90.cpu_ga25_cycle)
+    {
+        if (!w.inGa25)
+        {
+            w.inGa25 = true;
+            w.ga25Write = false;
+            w.ga25Halves = 0;
+            w.ga25Pc = w.reqPc;
+        }
+        if (m90.MWR)
+            w.ga25Write = true;
+        if (m90.ce_cpu && !m90.ga25_mem_ready)
+            w.ga25Halves++;
+    }
+    else if (w.inGa25)
+    {
+        w.inGa25 = false;
+        char key[96];
+        snprintf(key, sizeof(key), "%s %u.%u %05X %s", w.ga25Write ? "wr" : "rd", w.ga25Halves / 2,
+                 (w.ga25Halves & 1) * 5, w.ga25Pc, InstructionBytes(w.ga25Pc).c_str());
+        w.ga25[key]++;
+    }
+}
+
+// The instruction at a linear address in the CPU ROM: its prefixes and opcode (translated by the
+// secure mode's table when the PSW's MD is 0), then the next two bytes as they are
+std::string SimCore::InstructionBytes(uint32_t linear) const
+{
+    if (linear >= 0x80000)
+        return "?";
+    const auto &queue = mTop->rootp->vlSymsp->TOP__sim_top__m90_inst__v35__core____SYM__queue;
+    const bool secure = !(mTop->rootp->vlSymsp->TOP__sim_top__m90_inst__v35__core__eu.psw & 0x8000);
+    auto isPrefix = [](uint8_t op) {
+        return op == 0x26 || op == 0x2e || op == 0x36 || op == 0x3e || op == 0xf0 || op == 0xf2 || op == 0xf3 ||
+               op == 0x64 || op == 0x65;
+    };
+    uint8_t bytes[8];
+    const_cast<SimCore *>(this)->Memory(MemoryRegion::CPU_ROM).Read(linear, sizeof(bytes), bytes);
+    std::string out;
+    char hex[4];
+    // ir_addr_c is the opcode's address, past its prefixes: the bytes before it that read as
+    // prefixes, in brackets (a guess: an earlier instruction's last bytes can read as one too)
+    std::string before;
+    for (uint32_t back = 1; back <= 2 && back <= linear; back++)
+    {
+        uint8_t b;
+        const_cast<SimCore *>(this)->Memory(MemoryRegion::CPU_ROM).Read(linear - back, 1, &b);
+        const uint8_t op = secure ? queue.tt0[b] : b;
+        if (!isPrefix(op))
+            break;
+        snprintf(hex, sizeof(hex), "%02X", op);
+        before = std::string(hex) + (before.empty() ? "" : " ") + before;
+    }
+    if (!before.empty())
+        out = "[" + before + "] ";
+    int i = 0;
+    for (; i < 6; i++)
+    {
+        const uint8_t op = secure ? queue.tt0[bytes[i]] : bytes[i];
+        snprintf(hex, sizeof(hex), "%02X", op);
+        out += hex;
+        if (!isPrefix(op))
+            break;
+        out += ' ';
+    }
+    for (int j = i + 1; j < i + 3 && j < 8; j++)
+    {
+        snprintf(hex, sizeof(hex), " %02x", bytes[j]);
+        out += hex;
+    }
+    return out;
+}
+
+// Debug link. The PicoROM's comms registers (firmware comms.cpp) are a 1K block of its 8-bit ROM:
+//   000 magic "PICO", 004 active, 008 pending, 00C in_seq, 010 out_seq (32-bit, LSB first)
+//   200 in_byte: the next byte to the program; reading it takes the byte
+//   300 out_area: the program sends byte b by reading 300+b
+// The PicoROM holds the even bytes of the V35's ROM, so register byte r is CPU ROM byte base+2r.
+namespace
+{
+constexpr uint32_t DL_ACTIVE = 0x004;
+constexpr uint32_t DL_PENDING = 0x008;
+constexpr uint32_t DL_IN_SEQ = 0x00c;
+constexpr uint32_t DL_OUT_SEQ = 0x010;
+constexpr uint32_t DL_IN_BYTE = 0x200;
+constexpr uint32_t DL_OUT_AREA = 0x300;
+constexpr uint32_t DL_ROM_MASK = 0xfffff;
+} // namespace
+
+// Writes one register byte to the CPU ROM in SDRAM, and to rom_cache's copy if the line is cached
+// (the PicoROM's ROM has no cache, so the program must see the new value on its next read)
+void SimCore::DebugLinkWriteReg(uint32_t offset, uint8_t value)
+{
+    const uint32_t addr = (mDebugLinkBase + offset * 2) & DL_ROM_MASK;
+    Memory(MemoryRegion::CPU_ROM).Write(addr, 1, &value);
+
+    // rom_cache: 256 lines of 8 bytes, index address bits 10-3, tag {version, address bits 19-11}
+    auto &cache = mTop->rootp->vlSymsp->TOP__sim_top__m90_inst__rom_cache;
+    const uint32_t index = (addr >> 3) & 0xff;
+    const uint32_t tag = ((uint32_t)cache.version << 9) | ((addr >> 11) & 0x1ff);
+    if (cache.cache_tag[index] == tag)
+    {
+        const int shift = (addr & 7) * 8;
+        cache.cache_data[index] = (cache.cache_data[index] & ~(0xffull << shift)) | ((uint64_t)value << shift);
+    }
+}
+
+void SimCore::DebugLinkStart(uint32_t deviceAddr)
+{
+    // the firmware rounds the address down to the block's 1K
+    mDebugLinkBase = ((deviceAddr & ~0x3ffu) * 2) & DL_ROM_MASK;
+    mDebugLinkEnabled = true;
+    mDebugLinkInSeq = 0;
+    mDebugLinkOutSeq = 0;
+    mDebugLinkPresent = true;
+    mDebugLinkTx.clear();
+    mDebugLinkRx.clear();
+    mDebugLinkPrevRead = false;
+
+    DebugLinkWriteReg(DL_ACTIVE, 0);
+    DebugLinkWriteReg(DL_PENDING, 0);
+    DebugLinkWriteReg(DL_IN_SEQ, 0);
+    DebugLinkWriteReg(DL_OUT_SEQ, 0);
+    const char magic[4] = {'P', 'I', 'C', 'O'};
+    for (uint32_t i = 0; i < 4; i++)
+        DebugLinkWriteReg(i, magic[i]);
+    DebugLinkWriteReg(DL_ACTIVE, 1);
+}
+
+void SimCore::DebugLinkStop()
+{
+    if (mDebugLinkEnabled)
+        DebugLinkWriteReg(DL_ACTIVE, 0);
+    mDebugLinkEnabled = false;
+    mDebugLinkTx.clear();
+    mDebugLinkRx.clear();
+}
+
+void SimCore::DebugLinkWrite(const std::vector<uint8_t> &data)
+{
+    if (!mDebugLinkEnabled)
+        DebugLinkStart();
+    for (uint8_t b : data)
+    {
+        DebugLinkWriteReg(DL_PENDING, 1);
+        mDebugLinkTx.push_back(b);
+        if (mDebugLinkPresent)
+        {
+            mDebugLinkPresent = false;
+            DebugLinkWriteReg(DL_IN_BYTE, mDebugLinkTx.front());
+            DebugLinkWriteReg(DL_IN_SEQ, ++mDebugLinkInSeq);
+        }
+    }
+}
+
+std::vector<uint8_t> SimCore::DebugLinkRead(uint32_t maxBytes, uint32_t minBytes, uint64_t timeoutTicks)
+{
+    if (!mDebugLinkEnabled)
+        DebugLinkStart();
+    minBytes = std::min(minBytes, maxBytes);
+    uint64_t elapsed = 0;
+    while (mDebugLinkRx.size() < minBytes && elapsed < timeoutTicks)
+    {
+        TickResult result = Tick(256);
+        elapsed += result.mTicksExecuted;
+        if (result.mReason != TickStopReason::COMPLETED)
+            break;
+    }
+    const size_t count = std::min<size_t>(maxBytes, mDebugLinkRx.size());
+    std::vector<uint8_t> out(mDebugLinkRx.begin(), mDebugLinkRx.begin() + count);
+    mDebugLinkRx.erase(mDebugLinkRx.begin(), mDebugLinkRx.begin() + count);
+    return out;
+}
+
+// The PicoROM acts on an access to in_byte or out_area once it ends; the sim acts on the clock
+// the V35 loads the datum, after the edge, so the read gets the value from before the change.
+void SimCore::DebugLinkTick(bool romLoad, uint32_t addr)
+{
+    const bool start = romLoad && (!mDebugLinkPrevRead || addr != mDebugLinkPrevAddr);
+    mDebugLinkPrevRead = romLoad;
+    mDebugLinkPrevAddr = addr;
+    if (!mDebugLinkEnabled || !start)
+        return;
+
+    const uint32_t rel = ((addr & DL_ROM_MASK) - mDebugLinkBase) & DL_ROM_MASK;
+    if (rel >= 0x800 || (rel & 1))
+        return;
+    const uint32_t reg = rel >> 1;
+    if (reg == DL_IN_BYTE && !mDebugLinkTx.empty())
+    {
+        mDebugLinkTx.pop_front();
+        if (mDebugLinkTx.empty())
+        {
+            mDebugLinkPresent = true;
+            DebugLinkWriteReg(DL_PENDING, 0);
+        }
+        else
+        {
+            DebugLinkWriteReg(DL_IN_BYTE, mDebugLinkTx.front());
+            DebugLinkWriteReg(DL_IN_SEQ, ++mDebugLinkInSeq);
+        }
+    }
+    else if (reg >= DL_OUT_AREA)
+    {
+        mDebugLinkRx.push_back((uint8_t)reg);
+        DebugLinkWriteReg(DL_OUT_SEQ, ++mDebugLinkOutSeq);
+    }
+}
+
+void SimCore::SetSdramLatency(int channel, int fixed, int jitter)
+{
+    mSDRAM->mExtraLatency[channel] = fixed;
+    mSDRAM->mJitter[channel] = jitter;
 }
 
 uint32_t SimCore::GetCpuLinearPc() const

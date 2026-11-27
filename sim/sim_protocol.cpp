@@ -825,6 +825,102 @@ std::string SimProtocol::HandleLine(const std::string &line)
         auto result = mController.GetCpuState();
         return SerializeJson(WrapControllerResult(id, result, CpuStateToJson(result.value)));
     }
+    if (method == "sdram.set_latency")
+    {
+        std::string channel;
+        uint64_t fixed = 0, jitter = 0;
+        if (!RequireObjectField(params, "channel", field, error) || !RequireString(*field, "channel", channel, error))
+            return SerializeJson(MakeErrorResponse(id, "bad_request", error));
+        if (const JsonValue *f = FindObjectField(params, "fixed"))
+            if (!RequireNumber(*f, "fixed", fixed, error))
+                return SerializeJson(MakeErrorResponse(id, "bad_request", error));
+        if (const JsonValue *f = FindObjectField(params, "jitter"))
+            if (!RequireNumber(*f, "jitter", jitter, error))
+                return SerializeJson(MakeErrorResponse(id, "bad_request", error));
+        auto result = mController.SetSdramLatency(channel, fixed, jitter);
+        return SerializeJson(WrapControllerResult(id, result, JsonValue::Object({})));
+    }
+    if (method == "check.rom_reads")
+    {
+        bool reset = false;
+        if (const JsonValue *f = FindObjectField(params, "reset"))
+            if (!RequireBool(*f, "reset", reset, error))
+                return SerializeJson(MakeErrorResponse(id, "bad_request", error));
+        auto result = mController.GetRomReadCheck(reset);
+        const RomReadCheckResult &r = result.value;
+        return SerializeJson(WrapControllerResult(id, result, JsonValue::Object({
+            {"checked", JsonValue::Number(r.mChecked)},
+            {"mismatches", JsonValue::Number(r.mMismatches)},
+            {"max_deferred_ce", JsonValue::Number(r.mMaxDeferredCe)},
+            {"min_read_clocks", JsonValue::Number(r.mMinReadAge)},
+            {"first_tick", JsonValue::Number(r.mFirstTick)},
+            {"first_addr", JsonValue::Number(r.mFirstAddr)},
+            {"first_got", JsonValue::Number(r.mFirstGot)},
+            {"first_expected", JsonValue::Number(r.mFirstExpected)},
+        })));
+    }
+    if (method == "check.write_stats")
+    {
+        bool reset = false;
+        if (const JsonValue *f = FindObjectField(params, "reset"))
+            if (!RequireBool(*f, "reset", reset, error))
+                return SerializeJson(MakeErrorResponse(id, "bad_request", error));
+        auto result = mController.GetWriteStats(reset);
+        const WriteStatsResult &r = result.value;
+        std::map<std::string, JsonValue> counts;
+        for (const auto &[key, n] : r.mCounts)
+            counts.emplace(key, JsonValue::Number(n));
+        std::map<std::string, JsonValue> ga25;
+        for (const auto &[key, n] : r.mGa25)
+            ga25.emplace(key, JsonValue::Number(n));
+        return SerializeJson(WrapControllerResult(id, result, JsonValue::Object({
+            {"memory", JsonValue::Object(counts)},
+            {"ga25", JsonValue::Object(ga25)},
+            {"io_writes", JsonValue::Number(r.mIoWrites)},
+            {"ticks", JsonValue::Number(r.mTicks)},
+        })));
+    }
+    if (method == "debug_link.start")
+    {
+        uint64_t addr = 0x1F800;
+        if (const JsonValue *f = FindObjectField(params, "comms_addr"))
+            if (!RequireNumber(*f, "comms_addr", addr, error))
+                return SerializeJson(MakeErrorResponse(id, "bad_request", error));
+        auto result = mController.DebugLinkStart((uint32_t)addr);
+        return SerializeJson(WrapControllerResult(id, result, JsonValue::Object({})));
+    }
+    if (method == "debug_link.stop")
+    {
+        auto result = mController.DebugLinkStop();
+        return SerializeJson(WrapControllerResult(id, result, JsonValue::Object({})));
+    }
+    if (method == "debug_link.write")
+    {
+        std::string dataHex;
+        if (!RequireObjectField(params, "data_hex", field, error) || !RequireString(*field, "data_hex", dataHex, error))
+            return SerializeJson(MakeErrorResponse(id, "bad_request", error));
+        std::vector<uint8_t> data;
+        if (!HexToBytes(dataHex, data, error))
+            return SerializeJson(MakeErrorResponse(id, "bad_request", error));
+        auto result = mController.DebugLinkWrite(data);
+        return SerializeJson(WrapControllerResult(id, result, JsonValue::Object({})));
+    }
+    if (method == "debug_link.read")
+    {
+        uint64_t maxBytes = 0, minBytes = 0, timeout = 2000000;
+        if (!RequireObjectField(params, "max_bytes", field, error) || !RequireNumber(*field, "max_bytes", maxBytes, error))
+            return SerializeJson(MakeErrorResponse(id, "bad_request", error));
+        if (const JsonValue *f = FindObjectField(params, "min_bytes"))
+            if (!RequireNumber(*f, "min_bytes", minBytes, error))
+                return SerializeJson(MakeErrorResponse(id, "bad_request", error));
+        if (const JsonValue *f = FindObjectField(params, "timeout_cycles"))
+            if (!RequireNumber(*f, "timeout_cycles", timeout, error))
+                return SerializeJson(MakeErrorResponse(id, "bad_request", error));
+        auto result = mController.DebugLinkRead((uint32_t)maxBytes, (uint32_t)minBytes, timeout);
+        return SerializeJson(WrapControllerResult(id, result, JsonValue::Object({
+            {"data_hex", JsonValue::String(BytesToHex(result.value.mData))},
+        })));
+    }
     if (method == "memory.read")
     {
         std::string region;

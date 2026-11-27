@@ -34,6 +34,11 @@ MRAs in `../releases`. Registered games: `dynablst`, `atompunk`, `bombrman`,
 specify a DDR load address (the hardware replays the stream through
 `ddr_download_adaptor`); the sim streams the bytes straight into `rom_loader`.
 
+`hello` and `timing` run the homebrew programs in `../testroms` (build them
+first with `make -C ../testroms`; needs `ia16-elf-gcc`) on Bomber Man's
+graphics and sound from `dynablst.zip`. `timing` keeps its results at work RAM
+offset 0 (`memory.read` of `WORK_RAM`); see `../testroms/README.md`.
+
 GUI keys (player 1): arrows = joystick, LShift/Z/X/C = buttons, `1`/`2` =
 start 1/2, `5`/`6` = coin 1/2, F12 = screenshot.
 
@@ -61,6 +66,20 @@ Method families:
 - `audio_capture.start`/`stop`: WAV output; `start` takes `filename`.
 - `video.screenshot`, `video.set_flip`.
 - `state.*`, `nvram.*`: see the notes below.
+- `debug_link.*`: `start` (`comms_addr`, the PicoROM device address, default 1F800h), `stop`,
+  `write` (`data_hex`), `read` (`max_bytes`, `min_bytes`, `timeout_cycles`; runs the simulation
+  until `min_bytes` have arrived). These emulate a PicoROM comms session on the even-byte CPU ROM
+  socket, for the test ROMs' debug link (`../testroms/src/debug_link.c`). Call `start` after
+  `load_game`, since loading rewrites the ROM.
+- `sdram.set_latency` (`channel` `cpu` or `gfx`, `fixed`, `jitter`) adds SDRAM latency;
+  `check.rom_reads` (`reset`) reports V35 ROM reads that took stale data;
+  `check.write_stats` (`reset`) counts the V35's memory writes by WTC field, region and byte
+  lanes, and its I/O writes. Its `ga25` table counts GA25 cycles by key
+  `"<wr|rd> <clocks> <pc> <bytes>"`:
+  - `clocks`: the CPU clocks READY was low, to the half clock.
+  - `pc`: the linear address of the instruction that made the request.
+  - `bytes`: its opcode, translated in secure mode, then the next two bytes as stored. Prefixes
+    found before the opcode are shown in brackets.
 
 `sim.run_until` takes a condition tree:
 - Signal tests: `signal_equals`, `not_equals`, `less_than`, `less_equal`, `greater_than`, `greater_equal` (params `signal`, `value`).

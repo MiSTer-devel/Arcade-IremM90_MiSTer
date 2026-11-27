@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstdio>
 #if !defined(SIM_SDRAM_H)
 #define SIM_SDRAM_H 1
@@ -155,7 +156,8 @@ class SimSDRAM : public MemoryInterface
         if (req && !c.prevReq)
         {
             c.pending = true;
-            c.delay = 2 + (dly > 1 ? rand() % dly : 0);
+            int jitter = std::max(dly, mJitter[ch]);
+            c.delay = 2 + mExtraLatency[ch] + (jitter > 1 ? rand() % jitter : 0);
             c.addr = addr;
             c.din = din;
             c.be = be;
@@ -369,6 +371,10 @@ class SimSDRAM : public MemoryInterface
     uint8_t *mData;
     int mDelay[8];
     PulseChannel mPulseCh[8];
+    // Added to the pulse channels' latency (clk_ram cycles), set by sdram.set_latency: a fixed
+    // extra delay, and a random range replacing the channel's default when larger
+    int mExtraLatency[8] = {};
+    int mJitter[8] = {};
 };
 
 // SimSDRAM global instance is now provided via sim_core.h

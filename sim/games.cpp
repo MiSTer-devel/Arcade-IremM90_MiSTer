@@ -30,6 +30,8 @@ const GameEntry gGames[N_GAMES] = {
     /* GAME_NEWAPUNK */ {"newapunk", "../releases/_alternatives/_Bomber Man World/New Atomic Punk - Global Quest (US).mra"},
     /* GAME_RISKCHAL */ {"riskchal", "../releases/Risky Challenge.mra"},
     /* GAME_GUSSUN   */ {"gussun",   "../releases/_alternatives/_Risky Challenge/Gussun Oyoyo (Japan).mra"},
+    /* GAME_HELLO    */ {"hello",    "../testroms/build/hello/testrom.mra"},
+    /* GAME_TIMING   */ {"timing",   "../testroms/build/timing/testrom.mra"},
 };
 // clang-format on
 

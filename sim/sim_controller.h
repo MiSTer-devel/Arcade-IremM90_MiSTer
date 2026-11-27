@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -77,6 +78,31 @@ struct SimStatus
     bool mHeadless = false;
     uint64_t mTotalTicks = 0;
     std::string mGameName;
+};
+
+struct DebugLinkReadResult
+{
+    std::vector<uint8_t> mData;
+};
+
+struct RomReadCheckResult
+{
+    uint64_t mChecked = 0;
+    uint64_t mMismatches = 0;
+    uint64_t mMaxDeferredCe = 0;
+    uint64_t mMinReadAge = 0;
+    uint64_t mFirstTick = 0;
+    uint32_t mFirstAddr = 0;
+    uint16_t mFirstGot = 0;
+    uint16_t mFirstExpected = 0;
+};
+
+struct WriteStatsResult
+{
+    std::map<std::string, uint64_t> mCounts;
+    std::map<std::string, uint64_t> mGa25;
+    uint64_t mIoWrites = 0;
+    uint64_t mTicks = 0;
 };
 
 struct CpuState
@@ -177,6 +203,15 @@ class SimController
 
     ControllerResult<SimStatus> GetStatus() const;
     ControllerResult<CpuState> GetCpuState() const;
+
+    // channel: "cpu" (ch3, rom_cache) or "gfx" (ch1); latencies in clk_ram cycles
+    ControllerResult<EmptyResult> SetSdramLatency(const std::string &channel, uint64_t fixed, uint64_t jitter);
+    ControllerResult<RomReadCheckResult> GetRomReadCheck(bool reset);
+    ControllerResult<WriteStatsResult> GetWriteStats(bool reset);
+    ControllerResult<EmptyResult> DebugLinkStart(uint32_t deviceAddr);
+    ControllerResult<EmptyResult> DebugLinkStop();
+    ControllerResult<EmptyResult> DebugLinkWrite(const std::vector<uint8_t> &data);
+    ControllerResult<DebugLinkReadResult> DebugLinkRead(uint32_t maxBytes, uint32_t minBytes, uint64_t timeoutTicks);
 
     ControllerResult<MemoryReadResult> ReadMemory(const std::string &region, uint32_t address, uint32_t size) const;
     ControllerResult<EmptyResult> WriteMemory(const std::string &region, uint32_t address, const std::vector<uint8_t> &data);

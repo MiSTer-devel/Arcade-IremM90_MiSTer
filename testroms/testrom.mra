@@ -1,0 +1,43 @@
+<misterromdescription>
+    <name>M90 Test ROM</name>
+    <mameversion>0245</mameversion>
+    <setname>m90test</setname>
+    <year>2026</year>
+    <manufacturer>Homebrew</manufacturer>
+    <category></category>
+    <rbf>IremM90</rbf>
+    <rotation>horizontal</rotation>
+
+    <players>4</players>
+    <joystick>4-way</joystick>
+    <num_buttons>2</num_buttons>
+    <buttons default="B,A,Start,Select" names="Button 1,Button 2,-,-,-,-,Start,Coin,P2 Start,Pause"></buttons>
+    <switches default="00 00 00"></switches>
+
+    <!-- the test program from cpu.bin (beside this MRA), Bomber Man's graphics and sound -->
+    <rom index="0" zip="dynablst.zip" md5="None" address="0x30000000">
+        <!-- board type -->
+        <part>10</part> <!-- 2mbit, not secure -->
+
+        <!-- maincpu -->
+        <part>00 04 00 00</part>
+        <part name="cpu.bin" />
+
+        <!-- gfx -->
+        <part>01 10 00 00</part>
+        <interleave output="32">
+            <part name="bbm-c0.ic66" crc="695d2019" map="0001" />
+            <part name="bbm-c1.ic67" crc="4c7c8bbc" map="0010" />
+            <part name="bbm-c2.ic68" crc="0700d406" map="0100" />
+            <part name="bbm-c3.ic69" crc="3c3613af" map="1000" />
+        </interleave>
+
+        <!-- sound cpu -->
+        <part>02 01 00 00</part>
+        <part name="bbm-sp.ic23" crc="251090cd" />
+
+        <!-- sound samples -->
+        <part>03 02 00 00</part>
+        <part name="bbm-v0.ic20" crc="0fa803fe" />
+    </rom>
+</misterromdescription>
