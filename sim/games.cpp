@@ -30,6 +30,10 @@ const GameEntry gGames[N_GAMES] = {
     /* GAME_NEWAPUNK */ {"newapunk", "../releases/_alternatives/_Bomber Man World/New Atomic Punk - Global Quest (US).mra"},
     /* GAME_RISKCHAL */ {"riskchal", "../releases/Risky Challenge.mra"},
     /* GAME_GUSSUN   */ {"gussun",   "../releases/_alternatives/_Risky Challenge/Gussun Oyoyo (Japan).mra"},
+    /* GAME_HASAMU   */ {"hasamu",   "../releases/Hasamu (Japan).mra"},
+    /* GAME_DICEGAME */ {"dicegame", "../releases/Dice - The Dice Game!.mra"},
+    /* GAME_MATCHIT2 */ {"matchit2", "../releases/Match It II.mra"},
+    /* GAME_SHISEN2  */ {"shisen2",  "../releases/_alternatives/_Match It II/Shisensho II.mra"},
     /* GAME_HELLO    */ {"hello",    "../testroms/build/hello/testrom.mra"},
     /* GAME_TIMING   */ {"timing",   "../testroms/build/timing/testrom.mra"},
 };

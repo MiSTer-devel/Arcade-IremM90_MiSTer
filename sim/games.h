@@ -16,6 +16,10 @@ enum Game : uint8_t
     GAME_NEWAPUNK,     // New Atomic Punk - Global Quest (US)
     GAME_RISKCHAL,     // Risky Challenge
     GAME_GUSSUN,       // Gussun Oyoyo (Japan)
+    GAME_HASAMU,       // Hasamu (Japan)
+    GAME_DICEGAME,     // Dice - The Dice Game! (bootleg, unencrypted V35)
+    GAME_MATCHIT2,     // Match It II
+    GAME_SHISEN2,      // Shisensho II
     GAME_HELLO,        // testroms/ HELLO WORLD (make -C ../testroms)
     GAME_TIMING,       // testroms/ timing test (make -C ../testroms)
 

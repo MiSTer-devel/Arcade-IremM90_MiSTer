@@ -31,17 +31,17 @@
         <!-- maincpu -->
         <part>00 04 00 00</part>
         <interleave output="16">
-	        <part name="bbm-cp0d.ic65" crc="860c0479" map="10"/>
-	        <part name="bbm-cp1d.ic62" crc="be57bf74" map="01"/>
+            <part name="bbm-cp0d.ic65" crc="860c0479" map="10"/>
+            <part name="bbm-cp1d.ic62" crc="be57bf74" map="01"/>
         </interleave>
 
         <!-- gfx -->
         <part>01 10 00 00</part>
         <interleave output="32">
-        	<part name="bbm-c0.ic66" crc="695d2019" map="0001" />
-        	<part name="bbm-c1.ic67" crc="4c7c8bbc" map="0010" />
-        	<part name="bbm-c2.ic68" crc="0700d406" map="0100" />
-        	<part name="bbm-c3.ic69" crc="3c3613af" map="1000" />
+            <part name="bbm-c0.ic66" crc="695d2019" map="0001" />
+            <part name="bbm-c1.ic67" crc="4c7c8bbc" map="0010" />
+            <part name="bbm-c2.ic68" crc="0700d406" map="0100" />
+            <part name="bbm-c3.ic69" crc="3c3613af" map="1000" />
         </interleave>
 
         <!-- sound cpu -->

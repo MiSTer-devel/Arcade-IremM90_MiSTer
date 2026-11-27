@@ -22,24 +22,24 @@
         <dip bits="12,15" ids="1C/1C,2C/1C,3C/1C,4C/1C,5C/1C,6C/1C,1C/2C,1C/3C,1C/4C,1C/5C,1C/6C,2C/3C,3C/2C,4C/3C,2S/1C,Free Play" name="Coin Mode"></dip>
     </switches>
 
-    <rom index="0" zip="riskchal.zip" md5="None">
+    <rom index="0" zip="riskchal.zip" md5="None" address="0x30000000">
         <!-- board type -->
         <part>80</part> <!-- secure -->
 
         <!-- maincpu -->
         <part>00 08 00 00</part>
         <interleave output="16">
-	        <part name="l4-a-h0-b.ic77" crc="4c9b5344" map="10"/>
-	        <part name="l4-a-l0-b.ic79" crc="0455895a" map="01"/>
+            <part name="l4-a-h0-b.ic77" crc="4c9b5344" map="10"/>
+            <part name="l4-a-l0-b.ic79" crc="0455895a" map="01"/>
         </interleave>
 
         <!-- gfx -->
         <part>01 20 00 00</part>
         <interleave output="32">
-        	<part name="rc_c0.ic81" crc="84d0b907" map="0001" />
-        	<part name="rc_c1.ic82" crc="cb3784ef" map="0010" />
-        	<part name="rc_c2.ic83" crc="687164d7" map="0100" />
-        	<part name="rc_c3.ic84" crc="c86be6af" map="1000" />
+            <part name="rc_c0.ic81" crc="84d0b907" map="0001" />
+            <part name="rc_c1.ic82" crc="cb3784ef" map="0010" />
+            <part name="rc_c2.ic83" crc="687164d7" map="0100" />
+            <part name="rc_c3.ic84" crc="c86be6af" map="1000" />
         </interleave>
 
         <!-- sound cpu -->

@@ -30,7 +30,8 @@ under `` `ifdef VERILATOR `` in place of the Quartus `altsyncram`.
 
 Games are loaded from zips in `../roms` (override with `M90_ROM_DIR`) using the
 MRAs in `../releases`. Registered games: `dynablst`, `atompunk`, `bombrman`,
-`bbmanw`, `bbmanwj`, `bbmanwja`, `newapunk`, `riskchal`, `gussun`. The MRAs
+`bbmanw`, `bbmanwj`, `bbmanwja`, `newapunk`, `riskchal`, `gussun`, `hasamu`, `dicegame`,
+`matchit2`, `shisen2`. The MRAs
 specify a DDR load address (the hardware replays the stream through
 `ddr_download_adaptor`); the sim streams the bytes straight into `rom_loader`.
 

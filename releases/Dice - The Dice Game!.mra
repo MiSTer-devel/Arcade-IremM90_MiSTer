@@ -1,0 +1,52 @@
+<misterromdescription>
+    <name>Dice - The Dice Game!</name>
+    <mameversion>0287</mameversion>
+    <setname>dicegame</setname>
+    <year>1991</year>
+    <manufacturer>bootleg (Tuning)</manufacturer>
+    <category></category>
+    <rbf>IremM90</rbf>
+    <rotation>horizontal</rotation>
+
+    <players>2</players>
+    <joystick>8-way</joystick>
+    <num_buttons>2</num_buttons>
+    <buttons default="B,A,Start,Select" names="Button 1,Button 2,-,-,-,-,Start,Coin,P2 Start,Pause"></buttons>
+    <switches default="00 02 00">
+        <dip bits="0,1" ids="3,2,4,5" name="Lives"></dip>
+        <dip bits="6" ids="Off,On" name="Demo Sounds"></dip>
+        <dip bits="7" ids="Off,On" name="Service Mode"></dip>
+        <dip bits="8" ids="Off,On" name="Flip Screen"></dip>
+        <dip bits="9,10" ids="Cocktail,Upright Single Controls,Upright Dual Controls,Cocktail" name="Cabinet"></dip>
+        <dip bits="12,15" ids="1C/1C,2C/1C,3C/1C,4C/1C,5C/1C,6C/1C,1C/2C,1C/3C,1C/4C,1C/5C,1C/6C,2C/3C,3C/2C,4C/3C,2S/1C,Free Play" name="Coin Mode"></dip>
+    </switches>
+
+    <rom index="0" zip="dicegame.zip" md5="None" address="0x30000000">
+        <!-- board type -->
+        <part>10</part> <!-- 2mbit -->
+
+        <!-- maincpu -->
+        <part>00 04 00 00</part>
+        <interleave output="16">
+            <part name="dice-p1.ic61" crc="8f2257d8" map="10"/>
+            <part name="dice-p0.ic65" crc="9c191d18" map="01"/>
+        </interleave>
+
+        <!-- gfx -->
+        <part>01 08 00 00</part>
+        <interleave output="32">
+            <part name="dice-c0.ic66" crc="a1eda342" map="0001" />
+            <part name="dice-c1.ic67" crc="20850a15" map="0010" />
+            <part name="dice-c2.ic68" crc="6c39915f" map="0100" />
+            <part name="dice-c3.ic69" crc="81d58e68" map="1000" />
+        </interleave>
+
+        <!-- sound cpu -->
+        <part>02 01 00 00</part>
+        <part name="dice-sp.ic23" crc="73e8796e" length="0x10000" />
+
+        <!-- sound samples -->
+        <part>03 02 00 00</part>
+        <part name="dice-v0.ic20" crc="04dc9196" />
+    </rom>
+</misterromdescription>

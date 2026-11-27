@@ -24,24 +24,24 @@
         <dip bits="12,15" ids="1C/1C,2C/1C,3C/1C,4C/1C,5C/1C,6C/1C,1C/2C,1C/3C,1C/4C,1C/5C,1C/6C,2C/3C,3C/2C,4C/3C,2S/1C,Free Play" name="Coin Mode"></dip>
     </switches>
 
-    <rom index="0" zip="bbmanw.zip" md5="None" address="0x30000000">
+    <rom index="0" zip="bbmanw.zip|newapunk.zip" md5="None" address="0x30000000">
         <!-- board type -->
         <part>a0</part> <!-- secure, m99 -->
 
         <!-- maincpu -->
         <part>00 08 00 00</part>
         <interleave output="16">
-	        <part name="bbm2-h0-a.ic77" crc="7d858682" map="10"/>
-	        <part name="bbm2-l0-a.ic79" crc="c7568031" map="01"/>
+            <part name="bbm2-h0-a.ic77" crc="7d858682" map="10"/>
+            <part name="bbm2-l0-a.ic79" crc="c7568031" map="01"/>
         </interleave>
 
         <!-- gfx -->
         <part>01 10 00 00</part>
         <interleave output="32">
-        	<part name="bbm2-c0.ic81" crc="e7ce058a" map="0001" />
-        	<part name="bbm2-c1.ic82" crc="636a78a9" map="0010" />
-        	<part name="bbm2-c2.ic83" crc="9ac2142f" map="0100" />
-        	<part name="bbm2-c3.ic84" crc="47af1750" map="1000" />
+            <part name="bbm2-c0.ic81" crc="e7ce058a" map="0001" />
+            <part name="bbm2-c1.ic82" crc="636a78a9" map="0010" />
+            <part name="bbm2-c2.ic83" crc="9ac2142f" map="0100" />
+            <part name="bbm2-c3.ic84" crc="47af1750" map="1000" />
         </interleave>
 
         <!-- sound cpu -->
@@ -55,7 +55,7 @@
         <!-- cpu key -->
         <part>04 00 01 00</part>
         <part>
-        	1f 51 84 90 3d 09 0d 90 90 57 90 90 90 32 11 90
+            1f 51 84 90 3d 09 0d 90 90 57 90 90 90 32 11 90
             90 9c 90 90 4b 90 90 03 90 90 90 89 b0 90 90 90
             90 bb 18 be 53 21 55 7c 90 90 47 58 f6 90 90 b2
             06 90 2b 90 2f 0b fc 98 90 90 fa 81 83 40 38 90
