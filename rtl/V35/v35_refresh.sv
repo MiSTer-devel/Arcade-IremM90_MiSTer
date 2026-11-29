@@ -30,7 +30,7 @@
 module v35_refresh #(
     parameter int STATE_W = 24              // $bits(v35_rst_t), checked below
 ) (
-    input  wire        clock,
+    input  wire        clk,
     input  wire        reset_n,
     input  wire        ce,                  // end of a model clock
 
@@ -152,7 +152,7 @@ module v35_refresh #(
     assign state_r = s_r;
     assign state_e = s_e;
 
-    always @(posedge clock) begin
+    always @(posedge clk) begin
         if (!reset_n) begin
             r <= '0;
             r.counter <= init_counter - 7'd1;

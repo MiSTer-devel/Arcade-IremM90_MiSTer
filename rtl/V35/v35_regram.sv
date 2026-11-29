@@ -21,7 +21,7 @@
 // Reset contents: zero but PS = FFFFh in every bank (the chain wrapper's init_s: PS FFFFh; the
 // prelude loads the rest; the PSW's RB 7 at reset is the EU's).
 module v35_regram (
-    input  wire        clock,
+    input  wire        clk,
     input  wire        ce_a,
     input  wire        ce_b,          // (S7b) the CPU clock's second tick (the pipeline registers)
     // port A: read address for the next clock, write (at ce_a)
@@ -44,7 +44,17 @@ module v35_regram (
     input  wire        oc_we,
     input  wire [6:0]  oc_wa,
     input  wire [1:0]  oc_be,
-    input  wire [15:0] oc_wd
+    input  wire [15:0] oc_wd,
+    // (work order 54) save state: while frozen (v35_ss `frz`: no ce_a or ce_b) port C reads the word
+    // the state port's index names (`ss_a`, its low seven bits: {bank, slot[4:1]}) on every fabric
+    // clock; the first ce_b after the resume reads `oc_ra` again (rc_d has no reader before it).
+    // (work order 55) and the state port writes that word (`ss_rw`, only while parked: no ce_a or
+    // ce_b) with `ss_d`, through the on-chip side of the one write port (every copy, as an
+    // on-chip store's; the EU's side, the ce_a owner, untouched)
+    input  wire        frz,
+    input  wire [6:0]  ss_a,
+    input  wire [15:0] ss_d,
+    input  wire        ss_rw
 );
     reg [7:0] ae [0:127];           // port A's copy, even bytes
     reg [7:0] ao [0:127];           //               odd bytes
@@ -84,12 +94,18 @@ module v35_regram (
 
     // (F1) the one write port, two owners by tick: the EU's at ce_a, the on-chip data write's
     // at ce_b (both from registers / tick B; the select is the enable)
-    wire       w_en = ce_a ? wa_en : (ce_b && oc_we);
-    wire [6:0] w_a = ce_a ? wa_addr : oc_wa;
-    wire [1:0] w_be = ce_a ? wa_be : oc_be;
-    wire [15:0] w_d = ce_a ? wa_data : oc_wd;
-    always_ff @(posedge clock) begin
-        if (ce_a || ce_b) begin
+    // (WO55) the on-chip side with the state port's write while frozen (kept as its own nets: the
+    // EU's side passes one select as before)
+    (* syn_keep = "true" *) wire       o_en = frz ? ss_rw : (ce_b && oc_we);
+    (* syn_keep = "true" *) wire [6:0] o_wa = frz ? ss_a : oc_wa;
+    (* syn_keep = "true" *) wire [1:0] o_be = frz ? 2'b11 : oc_be;
+    (* syn_keep = "true" *) wire [15:0] o_wd = frz ? ss_d : oc_wd;
+    wire       w_en = ce_a ? wa_en : o_en;
+    wire [6:0] w_a = ce_a ? wa_addr : o_wa;
+    wire [1:0] w_be = ce_a ? wa_be : o_be;
+    wire [15:0] w_d = ce_a ? wa_data : o_wd;
+    always_ff @(posedge clk) begin
+        if (ce_a || ce_b || ss_rw) begin
             if (w_en && w_be[0]) begin
                 ae[w_a] <= w_d[7:0];
                 be[w_a] <= w_d[7:0];
@@ -101,8 +117,8 @@ module v35_regram (
                 co[w_a] <= w_d[15:8];
             end
         end
-        if (ce_b)
-            rc_d <= {co[oc_ra], ce[oc_ra]};
+        if (ce_b || frz)
+            rc_d <= {co[frz ? ss_a : oc_ra], ce[frz ? ss_a : oc_ra]};
         // (MX0) the read addresses latch at ce_b: the word's register selectors are decided
         // in its first tick (the ROM word is a register from ce_a), the data is read in its
         // second; a write at the last ce_a is read back (no forwarding needed)

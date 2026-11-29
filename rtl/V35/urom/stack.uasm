@@ -5,14 +5,14 @@
 ; pops no byte its request's address needs).
 
 ; PUSH sreg (06 0E 16 1E): measured 10 (a6 PUSH DS0 / PUSH PS: even 9, odd 11)
-routine push_sr op=06,0E,16,1E book="PUSH sreg" diff=2 why="OPEN: silicon longer than the book (measured, the qprobe shapes below; the extra words OPEN): (qprobe round 8, Q22) PUSH sreg is PUSH r16 one word later, `. . . Y . . . N .` (the qprobe ld-pushs runs, 18 / 18 in the model): SP - 2, SP, the address and the segment register's datum, a word with no act, Y (the request word: the write due four clocks after it, posted three words later), two words with no act, the post, E with the next opcode's release; the boundary after it waits for the write's last clock (rule 7); two beyond the book in the book check's machine (E held to the write's end: the on-chip timing); before round 8: book error of one: the book's 10 against silicon's 10 (a6 PUSH DS0 / PUSH PS, docs/v35s-mechanisms/classes.md PUSH_SEG) less the dispatch's fetch stall: 9"
+routine push_sr op=06,0E,16,1E book="PUSH sreg" diff=2 why="OPEN: silicon longer than the book (measured, the qprobe shapes below; the extra words OPEN): (qprobe round 8, Q22) PUSH sreg is PUSH r16 one word later, `. . . Y . . . N .` (the qprobe ld-pushs runs, 18 / 18 in the model): SP - 2, SP, the address and the segment register's datum, a word with no act, Y (the request word: the write due four clocks after it, posted three words later), two words with no act, the post, E with the next opcode's release; the boundary after it waits for the write's last clock (rule 7); two beyond the book in the book check's machine (E held to the write's end: the on-chip timing); before round 8: book error of one: the book's 10 against silicon's 10 (a6 PUSH DS0 / PUSH PS, docs/v35s-mechanisms/classes.md PUSH_SEG) less the dispatch's fetch stall: 9 (WO48, build/overseer/ramen-design5 DESIGN5.md) OPEN at RAMEN 0, a word count read from the pins: the next opcode released one word in front of the early end's E (`er`: silicon starts a fetch on S + 4, a clock before the early end's E; f5_wu_k us 5 -> 8 of 8); why silicon releases there is not known; (WO49, build/overseer/miss339-rows2 ROWS2.md section 3, f5_wy_s2: PUSH DS0 stepped across a five-clock fetch at 2 waits, 121 -> 124 of 124; corpus group F, 9 PUSH sreg runs) OPEN, a word count read from the pins: the request word is the third word and the word with no act stands behind it (`. . Y . . . . N .`: the write due five clocks after Y); at 0 and 1 wait the two placements give the same clocks"
     rb=SP wid=WORD alu=DEC2 ax=RB           ; read SP; SP - 2
     wr=SP wid=WORD ws=SIG d1=ADDR s1=SIG ra=SOPR d2=OPRW s2=RA        ; SP <- SP - 2; the address register <- it; the segment register (the opcode's bits 4:3) into the write datum
-    open                                    ; OPEN: (qprobe round 8) a word with no act (PUSH r16's shape one word later)
-    rl=x bi                                 ; (qprobe round 8) Y: the request word (the write due four clocks after it, posted three words later): waits while a fetch has two clocks or more left
-    open                                    ; OPEN: (qprobe round 8) a word with no act (WO46: the ee word after it was the shared delay's word)
-    ee                                      ; ee (WO46): the early end: with RAMEN 0 this word is E, the word after it the dispatch
-    bus=MEMW seg=SS wid=WORD                ; post the write at SS:SP (Y + 3)
+    rl=x bi                                 ; (qprobe round 8; WO49, miss339-rows2 F) Y: the request word, one word earlier than round 8 placed it (the write due five clocks after it, posted four words later): waits while a fetch has two clocks or more left
+    open                                    ; OPEN: (qprobe round 8) a word with no act (PUSH r16's shape one word later); (WO49) behind Y, not in front of it
+    er                                      ; (WO48) the early end with the release a word ahead: with RAMEN 0 the next opcode is released here (N: a fetch may start a clock ahead of E), the word after it is E, the word after that the dispatch; with RAMEN 1 a word with no act (qprobe round 8)
+    open                                    ; OPEN: (qprobe round 8) a word with no act; (WO48) with RAMEN 0 the early end's E (no release of its own)
+    bus=MEMW seg=SS wid=WORD                ; post the write at SS:SP (Y + 4)
     e ro                                    ; E: the next opcode released (N); an on-chip store holds it to the write's end (RAMEN)
 
 ; POP sreg (07 17 1F): measured 12 (a6 POP DS0 / POP DS1: even 11, odd 13)
@@ -149,7 +149,7 @@ routine dispose op=C9 book="DISPOSE" diff=0 why="OPEN: silicon longer than the b
 ; for level L >= 1 the L - 1 words at SS:[BP - 2], [BP - 4], ... (the old BP) pushed in turn,
 ; then the frame pointer (SP after BP's push); BP <- the frame, SP <- SP - imm16. The level 0
 ; path is the F25 shape unchanged: the level's path leaves it on the word that posts BP's write.
-routine prepare op=C8 book="PREPARE imm16,imm8" bookv=26 n=0 diff=2 why="OPEN: silicon longer than the book (measured, the extra words OPEN): (qprobe round 12, Q40) PREPARE imm16,0 is `. . Y D . . . PP2 P . . C . . . . . . . . N .` (the qprobe prep runs): BP's push first (Y, the write three words later, D its end), the three operand bytes released behind it, the commit word three words after the last; level L >= 1: the same head, seven words, L - 1 copies `U D . . . Z D . .` (read the display word, push it: 18 clocks), the frame pointer's push `. Z D . . . . N .`"
+routine prepare op=C8 book="PREPARE imm16,imm8" bookv=26 n=0 diff=2 why="OPEN: silicon longer than the book (measured, the extra words OPEN): (qprobe round 12, Q40) PREPARE imm16,0 is `. . Y D . . . PP2 . P . C . . . . . . . . N .` (the qprobe prep runs; (WO49, R1L item 2) OPEN, a word count read from the pins: the level byte released one word after imm16, not on the next word as Q40 read it: f5_wv_d p0 / p1 at j0 / j1 alignment 0 with seven bytes held, f5_wv_g levels 0 .. 4, f5_wx_b 72 of 72; MOV r16,imm16 / ADD AW,imm16 at the same leads exclude a slow hand-over of a held byte; why silicon releases it there is not known): BP's push first (Y, the write three words later, D its end), the three operand bytes released behind it, the commit word two words after the last; level L >= 1: the same head, seven words, L - 1 copies `U D . . . Z D . .` (read the display word, push it: 18 clocks), the frame pointer's push `. Z D . . . . N .` (WO48, build/overseer/ramen-design5 DESIGN5.md) OPEN at RAMEN 1, a word count read from the pins: one word with no act in front of every copy after the first (the copy loop's back edge, `prep_d0`: silicon's copies after the first are one clock later, read to push 9 and push to the next read 9; levels 3 and 4 of f5_wv_g, 0 -> 42 of 48); the first copy and the last copy's way into the tail keep their clocks; the tail is written twice (the assembler shares it); why silicon has the word is not known; PREPARE at RAMEN 0 beyond what falls out is not built"
     rb=SP wid=WORD alu=DEC2 ax=RB ra=BP d1=TB s1=RA ; read SP; SP - 2; (F5b) the old BP into tmpb (the display's base)
     wr=SP wid=WORD ws=SIG d1=ADDR s1=SIG ra=BP d2=OPRW s2=RA ; SP <- SP - 2; the address register <- it; BP into the write datum
     d1=TA s1=SIG rl=x bi                    ; the frame (SP - 2) into tmpa; (qprobe round 12, Q40) Y: the request word (BP's push posted three words later)
@@ -160,8 +160,8 @@ routine prepare op=C8 book="PREPARE imm16,imm8" bookv=26 n=0 diff=2 why="OPEN: s
     pop=dh                                  ; pop its high byte
     pop=il                                  ; pop imm8 (the level, used whole: f5x prepare)
     rl=2                                    ; (qprobe round 12, Q40) P P2: imm16 released
-    rl=1 cnt=IL                             ; (qprobe round 12, Q40) P: the level released; (F5b) the counter <- the level
-    wid=WORD alu=NEG ax=DISP                ; SIGMA <- 0 - imm16 (a word)
+    cnt=IL                                  ; (F5b) the counter <- the level
+    wid=WORD alu=NEG ax=DISP rl=1           ; SIGMA <- 0 - imm16 (a word); (R1L) P: the level released here, two words after imm16's (`PP2 . P`: f5_wv_d p0 / p1 at j0 / j1 al 0, seven bytes held: the fetch on this clock)
     wid=WORD alu=ADD ax=TA ay=SIG d1=TC s1=SIG ; the frame - imm16 (level 0's SP); 0 - imm16 kept in tmpc (the level path's last step)
     bi alt jnc=CNTZ:prep_l                  ; (qprobe round 12, Q40) C: the commit word (three words after the last byte's release); a level >= 1: the display
     wr=SP wid=WORD ws=SIG                   ; SP <- the frame - imm16
@@ -179,6 +179,7 @@ prep_lp: loop=prep_d                        ; the counter's step: a display word
     wr=SP wid=WORD ws=SIG                   ; SP <- it
     open call=w1                            ; OPEN: (qprobe round 12, Q40) two words with no act (the call and the shared delay's 1)
     e ro                                    ; E: pop the next opcode (N)
+prep_d0: open                               ; OPEN: (WO48, ramen-design5) a copy after the first: a word with no act in front of it (f5_wv_g, levels 3 and 4: each copy after the first one clock later than the core had it)
 prep_d: wid=WORD alu=DEC2 ax=TB             ; U: the display's next word: tmpb - 2
     d1=TB s1=SIG d2=ADDR s2=SIG wid=WORD bus=MEMR seg=SS ; tmpb <- it; the address register <- it; post the read at SS:[tmpb]
     f d1=OPRW s1=OPR rb=SP wid=WORD alu=DEC2 ax=RB ; D: F: the datum into the write datum; SP - 2
@@ -186,4 +187,14 @@ prep_d: wid=WORD alu=DEC2 ax=TB             ; U: the display's next word: tmpb -
     open call=w2                            ; OPEN: (qprobe round 12, Q40) three words with no act (the call and the shared delay's 2)
     bus=MEMW seg=SS wid=WORD                ; Z: post the copy's push at SS:SP
     f                                       ; D: F: the push's end
-    open jmp=prep_lp                        ; OPEN: (qprobe round 12, Q40) a word with no act; the loop word (the copy's ninth)
+    open                                    ; OPEN: (qprobe round 12, Q40) a word with no act
+    loop=prep_d0                            ; (WO48, ramen-design5) the counter's step behind a copy: another copy is a word further (f5_wv_g: levels 3 and 4); the last falls into the tail
+; the tail again (the same words as prep_lp's: the assembler shares them)
+    rb=SP wid=WORD alu=DEC2 ax=RB           ; the tail's first word: SP - 2 (the frame pointer's push)
+    wr=SP wid=WORD ws=SIG d1=ADDR s1=SIG d2=OPRW s2=TA ; Z: SP <- it; the address register <- it; the frame into the write datum
+    bus=MEMW seg=SS wid=WORD                ; post the frame pointer's push at SS:SP
+    f                                       ; D: F: the push's end
+    rb=SP wid=WORD alu=ADD ax=RB ay=TC      ; SP - imm16 (tmpc: 0 - imm16)
+    wr=SP wid=WORD ws=SIG                   ; SP <- it
+    open call=w1                            ; OPEN: (qprobe round 12, Q40) two words with no act (the call and the shared delay's 1)
+    e ro                                    ; E: pop the next opcode (N)

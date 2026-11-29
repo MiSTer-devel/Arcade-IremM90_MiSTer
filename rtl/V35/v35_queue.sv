@@ -64,7 +64,7 @@
 module v35_queue
     import v35_front_pkg::*;
 (
-    input  wire        clock,
+    input  wire        clk,
     input  wire        reset_n,
     input  wire        ce_a,
     input  wire        ce_b,
@@ -251,20 +251,25 @@ module v35_queue
     // (MX5) the fetch address from pfp. (qprobe round 16) No fetch of the new stream is granted on
     // the flush's clock (the line is low there but for the old stream's continuation, which
     // fetches at pfp), so the flush's offset no longer selects here (its sum fa_f is gone)
-    wire [19:0] fa_n = ps_base + {4'd0, pfp};
+    // (R1L) The stream's segment base ({PS, 0}) is the queue's own register, loaded where the stream's offset is
+    // loaded (the clock after a flush): a fetch of the old stream issued up to and on the flush's clock goes
+    // out at the old PS, though the far transfer's routine wrote PS words before its FLUSH (f5_wx_c: BR far,
+    // RET far imm16; f5_pj's prelude: 0016Eh, not 1016Eh)
+    reg  [19:0] fps = 20'hFFFF0;
+    wire [19:0] fa_n = fps + {4'd0, pfp};
     assign fetch_addr = fa_n;
 `ifndef SYNTHESIS
     // the direct arithmetic: the reference of `+v35_chk`
     wire       freq_x = !flush && flw == 3'd0 && !fdb && !susp && $signed(ob + n_ab - $signed({2'b00, rls})) <= 5'sd4;
     wire [15:0] pfp_x = pfp;
-    wire [19:0] faddr_x = ps_base + {4'd0, pfp_x};
+    wire [19:0] faddr_x = fps + {4'd0, pfp_x};
 `endif
 
     // ------------------------------------------------------------ (S7b) the ce_b registers
     reg  [2:0]  rd_r = 3'd0;
     reg         flush_r = 1'b0, go_r = 1'b0;
     reg  [15:0] faddr_r = 16'd0;
-    always @(posedge clock) begin
+    always @(posedge clk) begin
         if (ce_b) begin
             rd_r <= rd;
             flush_r <= flush;
@@ -318,13 +323,14 @@ module v35_queue
     assign lv_nx.a = discard_nx ? lvc_f(ob_nx, 1'b0) : lvc_f(ob_nx + ar_nx, 1'b1);
     assign discard_nx = go_r ? flush_r : (flush_r && inflight && !dlv_v) ? 1'b1 : dlv_v ? 1'b0
                       : discard;
-    always @(posedge clock) begin
+    always @(posedge clk) begin
         if (!reset_n) begin
             cnt <= 3'd0;
             ob <= 5'sd0;
             {k4n, k4a, k5a, kfn, kfa} <= QKB_RST;
             flw <= 3'd0;
             pfp <= reset_ip;
+            fps <= ps_base;
             hip <= reset_ip;
             inflight <= 1'b0;
             discard <= 1'b0;
@@ -343,6 +349,8 @@ module v35_queue
             fdb <= fdb_nx;
             // (step D) the head's offset: a flush's target, else counted by the pops
             hip <= flush_r ? faddr_r : hip + {13'd0, reads};
+            if (flush_r)
+                fps <= ps_base;
             if (go_r) begin
                 inflight <= 1'b1;
                 odd <= pfp_g[0];
@@ -373,7 +381,7 @@ module v35_queue
     reg [7:0]  tt0 [0:255];
     reg [7:0]  tt1 [0:255];
     reg [7:0]  tq0, tq1;                // the read ports' registers (the block RAM's own)
-    always @(posedge clock) begin
+    always @(posedge clk) begin
         if (tt_we) begin
             tt0[tt_a] <= tt_d;
             tt1[tt_a] <= tt_d;
@@ -383,7 +391,7 @@ module v35_queue
     wire [7:0] tn0 = stored_nx != 3'd0 ? seqb({1'b0, reads}) : dn0;
     wire [7:0] tn1 = stored_nx > 3'd1 ? seqb(4'd1 + {1'b0, reads})
                    : stored_nx == 3'd1 ? dn0 : dlv_nx[15:8];
-    always @(posedge clock) begin
+    always @(posedge clk) begin
         if (ce_a) begin
             tq0 <= tt0[tn0];
             tq1 <= tt1[tn1];
@@ -396,7 +404,7 @@ module v35_queue
     reg diag = 1'b0;
     reg ovf = 1'b0;
     initial diag = $test$plusargs("v35_diag");
-    always @(posedge clock) begin
+    always @(posedge clk) begin
         if (reset_n && ce_a && !ovf && cnt_e > 4'(QN)) begin   // (qprobe) more than seven held
             ovf <= 1'b1;
             if (diag)
@@ -408,7 +416,7 @@ module v35_queue
     string qfn;
     integer qt = 0;
     initial if ($value$plusargs("v35_qdbg=%s", qfn)) qfd = $fopen(qfn, "w");
-    always @(posedge clock) begin
+    always @(posedge clk) begin
         if (qfd != 0 && reset_n && ce_a) begin
             $fdisplay(qfd, "q %0d cnt %0d inf %0d dlv %0d rd %0d occ %0d req %0d susp %0d go %0d rls %0d",
                       qt, cnt, inflight, dlv_v, rd_r, $signed(occ), fetch_req, susp, go_r, rls);
@@ -420,8 +428,22 @@ module v35_queue
     reg chk_on = 1'b0;
     integer chk_n = 0;
     initial chk_on = $test$plusargs("v35_chk");
-    always @(posedge clock) begin
-        if (chk_on && reset_n && ce_a) begin
+    // (WO55) the checks stand down while the save state holds the core frozen (no ce_a for 64 fabric
+    // clocks out of reset: the registers hold, and the scramble proof sets some off their sources on
+    // purpose) and for the first 24 CPU clocks after it (to the exit's FLUSH, which rewrites the
+    // front end's registers: the class file's DERIVED exit / flush)
+    reg [6:0] chk_age = 7'd0;
+    reg [4:0] chk_rs = 5'd31;
+    always @(posedge clk) begin
+        chk_age <= ce_a ? 7'd0 : (chk_age == 7'd127 ? 7'd127 : chk_age + 7'd1);
+        if (reset_n && chk_age == 7'd127)
+            chk_rs <= 5'd0;
+        else if (ce_a && chk_rs != 5'd31)
+            chk_rs <= chk_rs + 5'd1;
+    end
+    wire chk_ck = chk_on && chk_age < 7'd64 && chk_rs >= 5'd24;
+    always @(posedge clk) begin
+        if (chk_ck && reset_n && ce_a) begin
             if (rd_r !== rd || flush_r !== flush || go_r !== fetch_go || faddr_r !== flush_addr || rls_r !== rls
                 // (MX5) the request line against the direct arithmetic
                 || fetch_req !== freq_x || fetch_addr !== faddr_x
@@ -436,8 +458,8 @@ module v35_queue
     // (timing repair 1) the registered bounds against the direct arithmetic, every clock
     integer tqk_n = 0;
     wire signed [4:0] occ_x = occ;
-    always @(posedge clock) begin
-        if (chk_on && reset_n
+    always @(posedge clk) begin
+        if (chk_ck && reset_n
             && (fetch_req !== (pv && occ_x <= 5'sd4 && !susp)
                 || lv_q.r5 !== ((pv || pvf) && occ_x <= 5'sd5 && dlv_v && !discard && !susp)
                 || lv_q.c4 !== (pv && occ_x <= 5'sd4)
@@ -454,8 +476,8 @@ module v35_queue
     // (work order 29) +v35_chk: every clock at ce_b (tick A's end, where the loader registers
     // its reading), each valid head byte's table reading against the memory
     integer ttc_n = 0;
-    always @(posedge clock) begin
-        if (chk_on && reset_n && ce_b
+    always @(posedge clk) begin
+        if (chk_ck && reset_n && ce_b
             && ((avail != 3'd0 && tq0 !== tt0[vb0]) || (avail > 3'd1 && tq1 !== tt1[vb1])
                 || tt0[vb0] !== tt1[vb0] || tt0[vb1] !== tt1[vb1])) begin
             ttc_n = ttc_n + 1;

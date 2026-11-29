@@ -4,7 +4,7 @@
 // end (bus unit, prefetch queue, loader, (A1) the grant in the bus unit) and the execution unit
 // ((MX0) the microsequencer v35_useq on a registered ROM word, the datapath v35_eu, the register
 // RAM v35_regram).
-// Ports are v35s_model.sv's (25-43); the harness instantiates it as `model` under
+// Ports: the README's "Top-level interface"; the harness instantiates it as `model` under
 // V35S_CORE_V35 (fpga/v35s/v35s_harness.sv, fpga/v35s/build_sim.sh direct v35).
 //
 // From v35s_chain_model.sv (the chain-model core's slot wrapper), as it does them: the CPU
@@ -45,15 +45,31 @@ module v35_top
 #(
     parameter int RESET_REFRESH_STATE = 15,     // A3: first refresh 118-128 X1 (/REFRQ mid-B1)
     parameter int RESET_FETCH_STATE = 25,       // A3: first fetch 198-208 X1 (/MREQ mid-B1)
-    parameter string UROM_DIR = "fpga/v35s/core/v35/"   // (M90 local) where v35_useq finds its hex files
+    parameter string UROM_DIR = "rtl/v35/"      // (M90 local) where v35_useq finds its hex files
 ) (
-    input  wire        clock,
-    input  wire        x_rise,
-    input  wire        x_fall,
+    // (the core README "Top-level interface" lists every port) the fabric clock, X1's rise as
+    // its enable (one CPU clock per 2, 4 or 8 of them: PRC.PCK), the reset
+    input  wire        clk,
+    input  wire        ce,
     input  wire        reset_n,
-    input  wire        ready,
     input  wire [15:0] data_in,
-    input  wire [15:0] input_levels,
+    // the input pins' levels as the board drives them (asynchronous: each lands in a register
+    // first). ns: N/S (1 normal mode); nmi: NMI (its edge by INTM ESNMI); intp_n: /INTP0-2 (each
+    // edge by INTM ES0-2); int_req: INT (the level, while PMC1 bit 4 selects P14's INT, and
+    // POLL's while PM1 bit 4 makes P14 an input); dmarq: DMARQ0/1 (high requests); rxd: RxD0/1
+    // (idle high); cts_n: /CTS0/1; ready: READY (low extends a bus cycle, read while PMC1 bit 7
+    // selects P17's READY); hldrq: HLDRQ (high requests the bus, read while PMC2 bit 7 selects
+    // P27's HLDRQ). READY and HLDRQ come from these two ports only (p1_in[7] / p2_in[7] are the
+    // port reads of P17 / P27)
+    input  wire        ns,
+    input  wire        nmi,
+    input  wire [2:0]  intp_n,
+    input  wire        int_req,
+    input  wire [1:0]  dmarq,
+    input  wire [1:0]  rxd,
+    input  wire [1:0]  cts_n,
+    input  wire        ready,
+    input  wire        hldrq,
     output reg         a0,
     output reg         a19,
     output reg         a18_ube,
@@ -65,16 +81,57 @@ module v35_top
     output reg         read_write,
     output reg         refrq_n,
     output wire        intak_n,         // (F3b) the INT acknowledge (P13 as /INTAK: PMC1 bit 3)
-    // (F4) the port pins the board drives ({P2, P1, P0}: an input-mode bit reads its pin) and
-    // the output pin vector in the harness's order (v35s_harness.sv "Pin vector")
-    input  wire [23:0] pins_in,
-    output wire [31:0] pins,
+    // (F4) the ports P0-P2: the levels the board drives on them (a bit in input mode reads its
+    // pin; P10-P12 read NMI, /INTP0-1); the levels the CPU drives, each bit with its enable (1:
+    // the CPU drives the pin, a port bit in output mode or a selected output function, CLKOUT on
+    // P07 among them; where 0 the bit holds the level last driven and the pin is the board's).
+    // P10-P12, P20, P23 and P27 are never driven (their enables 0)
+    input  wire [7:0]  p0_in,
+    input  wire [7:0]  p1_in,
+    input  wire [7:0]  p2_in,
+    output wire [7:0]  p0_out,
+    output wire [7:0]  p0_oe,
+    output wire [7:0]  p1_out,
+    output wire [7:0]  p1_oe,
+    output wire [7:0]  p2_out,
+    output wire [7:0]  p2_oe,
+    // the output functions by name, each as its pin shows it (the same clock as p*_out); a
+    // function on a port pin reads its inactive level (1) while its PMC bit does not select it:
+    // tout P15 (PMC1 bit 5), sck0_n P16 (PMC1 bit 6), dmaak_n[0] P21 / [1] P24 (PMC2 bits 1, 4),
+    // tc_n[0] P22 / [1] P25 (PMC2 bits 2, 5), hldak_n P26 (PMC2 bit 6), clkout P07 (PMC0 bit 7:
+    // 1 while not selected, CLKOUT's level in STOP); txd: TxD0/1, always
+    // driven (idle high); rsck0: the /CTS0 pin's output, channel 0's RSCK0, driven while
+    // rsck0_oe (its I/O interface mode), else the level last driven
+    output wire        tout,
+    output wire        sck0_n,
+    output wire [1:0]  dmaak_n,
+    output wire [1:0]  tc_n,
+    output wire        hldak_n,
+    output wire        clkout,
+    output wire [1:0]  txd,
+    output wire        rsck0,
+    output wire        rsck0_oe,
     // (work order 29) the secure mode's translation table's load port (v35_queue): one fabric
     // clock of tt_we writes tt_d at tt_a. Load it while the core is held in reset; the core
     // never initialises it
     input  wire        tt_we,
     input  wire [7:0]  tt_a,
-    input  wire [7:0]  tt_d
+    input  wire [7:0]  tt_d,
+    // (work order 54) save state (v35_ss; the core README "Work order 54" / "Work order 55"):
+    // hold ss_req high to park the core; ss_parked rises when it is frozen and its state is in the
+    // state port; ss_req low resumes it (the port's words loaded back first). While parked the
+    // state port reads the word at ss_addr (v35_ss_map.tsv) on a clock of ss_rd, the word on
+    // ss_dout with ss_valid four fabric clocks later, and writes ss_din at ss_addr on a clock of
+    // ss_we (a word a clock either way). Tie ss_req, ss_rd and ss_we low where save state is not
+    // used
+    input  wire        ss_req,
+    output wire        ss_parked,
+    input  wire [9:0]  ss_addr,
+    input  wire [15:0] ss_din,
+    input  wire        ss_we,
+    input  wire        ss_rd,
+    output wire [15:0] ss_dout,
+    output wire        ss_valid
 );
     // ---------------------------------------------------------------- SFRs
     wire [7:0] prc, rfm, idb;
@@ -106,6 +163,7 @@ module v35_top
     wire        ms_hlt;
     wire        int_on;                 // (F3b) the INT request (the level, PMC1 bit 4)
     wire [14:0] pf_set;                 // (F4) the peripherals' IF requests
+    wire [14:0] pf_pre;
     // (F4c) DMA: the request and the take's descriptor (v35_dma's registers), the take, the
     // routine's TC update and last transfer (the EU's), the bus unit's DMA cycle windows
     wire        dm_v, dm_go, dm_ch, dm_in, dm_out, dm_w;
@@ -114,17 +172,22 @@ module v35_top
     wire        tk_dm;                  // the last take is a DMA transfer's (v35_intc)
     // (F4d) bus hold and READY (v35_sfr's registers to the bus unit, /HLDAK back to the pins)
     wire        b_hrq, b_hlda_n, b_rdy_en, b_rdy_lv;
-    v35_sfr sfr (.clock, .reset_n, .wr(sfr_wr), .wr_pend(sfr_pend), .addr(sfr_a), .width(sfr_w), .data(sfr_d),
+    wire        st_nm;                  // (WO51) STOP's NMI caught (v35_intc), CLKOUT's gate (v35_sfr)
+    wire        x_stop;                 // (step B) STOP's halt word executes (v35_useq; (WO51) v35_sfr's CLKOUT count too)
+    v35_sfr sfr (.clk, .reset_n, .wr(sfr_wr), .wr_pend(sfr_pend), .addr(sfr_a), .width(sfr_w), .data(sfr_d),
                  .prc, .wtc, .rfm, .idb,
                  .ce_rd(ce_b), .rd_data(sfr_rd),
                  .rd_go(sfr_rdgo), .psw_f,
-                 .input_levels, .flag_we, .flag_d, .poll_p14,
+                 .int_req, .dmarq, .rxd, .cts_n, .ready, .hldrq, .flag_we, .flag_d, .poll_p14,
                  .ic_b, .intm, .ic_we, .ic_wd, .ic_if, .ispr, .int_on, .ms_b, .ms_clr,
-                 .ce_a, .pins_in, .intak_n, .pins, .pf_set,
+                 .ce_a, .p0_in, .p1_in, .p2_in, .intak_n, .p0_out, .p0_oe, .p1_out, .p1_oe, .p2_out,
+                 .p2_oe, .tout, .sck0_n, .dmaak_n, .tc_n, .hldak_n, .clkout, .txd, .rsck0, .rsck0_oe,
+                 .pf_set, .pf_pre,
                  .dm_take(take_d), .dm_tend, .dm_tlast, .dm_rs, .dm_smp, .dm_last, .dk(b_dk),
                  .dkt(b_dkt), .dm_v,
                  .dm_go, .dm_ch, .dm_in, .dm_out, .dm_w, .dm_ps, .dm_pd,
-                 .hrq(b_hrq), .hlda_n(b_hlda_n), .rdy_en(b_rdy_en), .rdy_lv(b_rdy_lv));
+                 .hrq(b_hrq), .hlda_n(b_hlda_n), .rdy_en(b_rdy_en), .rdy_lv(b_rdy_lv),
+                 .x_stop, .st_nm, .ss_shn, .ss_ci(ci_sfr), .ss_co(co_sfr), .ss_a, .ss_d, .ss_sw, .ss_q(q_st));
 
     // ---------------------------------------------------------------- CPU clock
     // (work order 36) the divider is a free-running X1/8 count from reset: `x_count` counts every
@@ -138,27 +201,40 @@ module v35_top
     // waits up to 1 CPU clock, from fX/2 up to 3; the CPU clock stays on the reset grid. (Its
     // bus upset on a change from fX/2 to fX/4 is a chip malfunction, not built.) At the target
     // (an X1 rise every fabric tick) fX/2 is still two ticks a CPU clock
+    // (work order 54) the save state's freeze (v35_ss `frz`) stops the count: no state start or
+    // middle while frozen, so no ce_a, ce_b, ce_e or ce_mid; the CPU clock's phase against the
+    // count stands as it was (the first enable after the resume is the ce_b that was due)
+    wire frz;
+    // (work order 55) save state (v35_ss): the shift path's enable, each segment's input and output
+    // (v35_ss passes each segment's output to the next's input; this block's {pck, x_count} is the
+    // last segment), the state port's index, datum and write strobes to the arrays, the byte
+    // store's word
+    wire        ss_sh, ss_shn, ci_eu, ci_bus, ci_intc, ci_sfr, ci_top, co_eu, co_bus, co_intc, co_sfr;
+    wire [9:0]  ss_a;
+    wire [15:0] ss_d, q_st;
+    wire        ss_rw, ss_sw;
     reg [2:0] x_count = 3'd0;
     reg [1:0] pck = 2'd2;
     wire [2:0] x_last = pck == 2'd0 ? 3'd1 : pck == 2'd1 ? 3'd3 : 3'd7;
     wire [2:0] x_mid = pck == 2'd0 ? 3'd1 : pck == 2'd1 ? 3'd2 : 3'd4;
-    wire state_start = reset_n && x_rise && (x_count & x_last) == 3'd0;
-    wire state_mid = reset_n && x_rise && (x_count & x_last) == x_mid;
-    always @(posedge clock) begin
+    wire state_start = reset_n && ce && !frz && (x_count & x_last) == 3'd0;
+    wire state_mid = reset_n && ce && !frz && (x_count & x_last) == x_mid;
+    always @(posedge clk) begin
         if (!reset_n) begin
             x_count <= 3'd0;
             pck <= 2'd2;
-        end else if (x_rise) begin
+        end else if (ce && !frz) begin
             x_count <= x_count + 1'b1;
             if (x_count == 3'd0)
                 pck <= prc[1:0];
-        end
+        end else if (ss_sh)
+            {pck, x_count} <= {pck[0], x_count, ci_top};    // (WO55) the save state's shift path
     end
 
     // ---------------------------------------------------------------- the reset exit
     reg [5:0] state_n = 6'd0;
     reg started = 1'b0;
-    always @(posedge clock) begin
+    always @(posedge clk) begin
         if (!reset_n) begin
             state_n <= 6'd0;
             started <= 1'b0;
@@ -170,7 +246,7 @@ module v35_top
     end
     wire [5:0] state_now = started ? state_n : 6'd0;
     reg core_run = 1'b0;
-    always @(posedge clock) begin
+    always @(posedge clk) begin
         if (!reset_n)
             core_run <= 1'b0;
         else if (state_start && started && state_n + 6'd1 == 6'(RESET_FETCH_STATE - 1))
@@ -179,7 +255,7 @@ module v35_top
     wire core_reset_n = reset_n && core_run;
     localparam int RX_LEN = 5;      // RFM FCh: RFW 2 waits, 5 states
     reg rx_refrq_n = 1'b1;
-    always @(posedge clock) begin
+    always @(posedge clk) begin
         if (!reset_n)
             rx_refrq_n <= 1'b1;
         else if (state_mid && !core_run) begin
@@ -217,12 +293,12 @@ module v35_top
     reg  [2:0] ceb_age = 3'd7;          // fabric ticks since the CPU clock's middle (sat 7)
     reg        b_seen = 1'b0;
     wire       ce_b;
-    always @(posedge clock) begin
+    always @(posedge clk) begin
         if (!reset_n)
             ceb_age <= 3'd7;
         else if (state_mid)
             ceb_age <= 3'd1;
-        else if (ceb_age != 3'd7)
+        else if (ceb_age != 3'd7 && !frz)       // ((WO54) stands while frozen)
             ceb_age <= ceb_age + 3'd1;
         if (!core_reset_n)
             b_seen <= 1'b0;
@@ -238,11 +314,11 @@ module v35_top
             && !$test$plusargs("v35_ticks=2"))
             ceb_k = 3'(ceb_arg);
     end
-    assign ce_b = core_run && !state_mid && (ceb_k == 3'd0 ? state_start : ceb_age == ceb_k);
+    assign ce_b = core_run && !frz && !state_mid && (ceb_k == 3'd0 ? state_start : ceb_age == ceb_k);
 `else
     assign ce_b = core_run && state_start;
 `endif
-    wire ce = ce_a;                     // (the function bench's hook: o_ce)
+    wire ce_tb = ce_a;                  // (the function bench's hook: o_ce)
 
     // ---------------------------------------------------------------- the nets between stages
     // bus (S0)
@@ -264,6 +340,7 @@ module v35_top
     // the EU); the sequencer's dispatch bit (the loader's)
     v35_wk_t    s_wk_nx;
     wire        b_ph_nx, e_rqv_nx, e_rqm_nx;
+    wire        b_wl_b;                 // (WO49) the bus unit's: the last byte cycle of the EU's write granted now
     v35_lvq_t   q_lv;
     v35_lvn_t   q_lv_nx;
     v35_sf_t    l_sf_nx;
@@ -308,7 +385,9 @@ module v35_top
     // (step B) the sequencer's take points and acts (v35_useq): the dispatch, a string's take
     // point, an E word (no boundary; the arms dropped), a FLUSH; STOP's halt word (and executing),
     // the take's IVEC word, FINT
-    wire        x_disp, x_tki, x_end, x_nb, x_nbi, x_flush, w_stop, x_stop, x_ivec, x_fint;
+    wire        x_disp, x_tki, x_end, x_nb, x_nbi, x_flush, w_stop, x_ivec, x_fint;   // (WO51) x_stop: above (v35_sfr's)
+    wire        x_park;                 // (WO54) the save state's park word executes (v35_useq)
+    wire        pk;                     // (WO54) the save-state request held (v35_intc's), the park's targets
     // (MX0) the datapath
     wire        opr_rdy, rq_busy, c_sgn, c_dtrap;
     wire        c_xc, c_snz, c_f1, c_dn, q_susp;    // (MX2) the transfer's conditions; prefetch suspended
@@ -348,7 +427,7 @@ module v35_top
     wire [8:0] c_mux_address;
     wire [15:0] c_data_out;
     v35_bus bus (
-        .clock, .reset_n(core_reset_n), .ce_a, .ce_b, .ce_e, .ce_mid, .wtc,
+        .clk, .reset_n(core_reset_n), .ce_a, .ce_b, .ce_e, .ce_mid, .wtc,
         .idb, .ramen, .sfr_rd, .oc_rd,
         .req_v, .req_cyc, .req_addr, .req_width, .req_data, .req_ack, .req_done,
         .req_ia, .intak_n, .req_dk, .dk(b_dk), .dkt(b_dkt),
@@ -360,12 +439,12 @@ module v35_top
         .done_data(b_done_data), .done_nx(b_done_nx16), .done_ld(b_done_ld),
         .dlv_fetch_nx, .eu_done_nx(b_done_nx),
         .wk_nx(s_wk_nx), .ex, .eu_rq_nx(e_rqv_nx), .rqm_nx(e_rqm_nx), .lv_q(q_lv), .lv_nx(q_lv_nx),
-        .sf_nx(l_sf_nx), .ph_nx(b_ph_nx),
+        .sf_nx(l_sf_nx), .ph_nx(b_ph_nx), .wl_b(b_wl_b),
         .sfr_wr, .sfr_pend, .sfr_a, .sfr_w, .sfr_d, .sfr_rdgo,
         .oc_we, .oc_wa, .oc_be, .oc_wd,
         .a0(c_a0), .a19(c_a19), .a18_ube(c_a18_ube), .mux_address(c_mux_address),
         .data_out(c_data_out), .mreq_n(c_mreq_n), .mstb_n(c_mstb_n), .iostb_n(c_iostb_n),
-        .read_write(c_read_write), .refrq_n(c_refrq_n), .data_in
+        .read_write(c_read_write), .refrq_n(c_refrq_n), .data_in, .ss_shn, .ss_ci(ci_bus), .ss_co(co_bus)
     );
 
     // ---------------------------------------------------------------- the queue
@@ -383,7 +462,7 @@ module v35_top
     // (MX2) the suspend: the V20 ROM's SUSP before a transfer's FLUSH (the sequencer's q_susp: the
     // request line held low from the SUSP word to the FLUSH)
     v35_queue queue (
-        .clock, .reset_n(core_reset_n), .ce_a, .ce_b,
+        .clk, .reset_n(core_reset_n), .ce_a, .ce_b,
         .fetch_req(q_fetch_req), .fetch_addr(q_fetch_addr),
         .fetch_go(g_fetch), .dlv_v(dlv_fetch), .dlv_data(b_done_data), .dlv_tag(ld_dlv_tag),
         .vb0(qv0), .vb1(qv1), .avail(q_avail), .hip(q_ip), .stored(q_stored), .h_q0(q_h0), .h_odd(q_hod), .h_q0t(q_h0t), .pop_n(ld_pop),
@@ -395,7 +474,7 @@ module v35_top
 
     // ---------------------------------------------------------------- the loader
     v35_loader loader (
-        .clock, .reset_n(core_reset_n), .ce_a, .ce_b,
+        .clk, .reset_n(core_reset_n), .ce_a, .ce_b,
         .qv0, .qv1, .q_avail, .q_stored, .h_q0(q_h0), .h_odd(q_hod), .h_dlv(b_done_data), .h_dlv_nx(b_done_nx16), .h_dlv_ld(b_done_ld), .h_q0t(q_h0t), .dlv_tag(ld_dlv_tag), .pop_n(ld_pop),
         .q_ip, .flush_w(word.flush),
         .ex, .pop(word.pop), .e_pop(word.e),
@@ -408,31 +487,31 @@ module v35_top
         .flush_w_nx(word_nx.flush), .dispm_nx(w_dispm_nx),
         .q_stall_nx(l_qs_nx),
         .ro(word.ro), .rl(word.rl), .ro_nx(word_nx.ro), .w_disp(s_wdisp), .w_disp_nx(s_wdisp_nx), .rls(l_rls),
-        .sf_nx(l_sf_nx), .w_halt(word.halt), .hp_b(l_hp_b),
+        .sf_nx(l_sf_nx), .wl_b(b_wl_b), .w_halt(word.halt), .hp_b(l_hp_b),
         .ip(ld_ip), .brki(psw_brki), .ins_ip(ld_ins_ip), .tq(q_tq), .psw_md
     );
 
     // ---------------------------------------------------------------- the microsequencer
     wire h_wake;                        // HALT's release ((F4d) STOP's: v35_intc)
     v35_useq #(.UROM_DIR(UROM_DIR)) useq (
-        .clock, .reset_n(core_reset_n), .ce_a, .ce_b,
+        .clk, .reset_n(core_reset_n), .ce_a, .ce_b,
         .q_stall, .dent, .dcall, .dret, .dec2, .ec_reg, .ec_call, .ec_head, .len(ld_len), .il(ld_il), .fmt_w(fmt.w),
         .opr_rdy, .rq_busy, .c_sgn, .c_dtrap, .c_xc, .c_snz, .c_f1, .c_dn, .rb_lo, .sig_lo,
         .q_stall_nx(l_qs_nx), .opr_rdy_nx(e_ordy_nx), .rq_busy_nx(e_rqb_nx),
         .wk_nx(s_wk_nx), .ph_nx(b_ph_nx), .w_disp(s_wdisp), .w_disp_nx(s_wdisp_nx),
-        .wake(h_wake), .igo, .sgo, .ramen, .w_fa,
+        .wake(h_wake), .igo, .sgo, .pk, .ramen, .w_fa,
         .word, .word_nx, .w_dispm, .w_dispm_nx, .w_erep, .w_erep_nx, .ex, .ex_b, .q_susp, .halted,
-        .x_disp, .x_tki, .x_end, .x_nb, .x_nbi, .x_flush, .w_stop, .x_stop, .x_ivec, .x_fint
+        .x_disp, .x_tki, .x_end, .x_nb, .x_nbi, .x_flush, .w_stop, .x_stop, .x_ivec, .x_fint, .x_park
     );
 
     // ---------------------------------------------------------------- the datapath
     v35_eu eu (
-        .clock, .reset_n(core_reset_n), .ce_a, .ce_b,
+        .clk, .reset_n(core_reset_n), .ce_a, .ce_b,
         .word, .word_nx(word_nx), .op_nx(ld_opc_nx), .modrm_nx(ld_modrm_nx), .fmt_nx,
         .ra_early, .rb_early, .ex_b,
         .fmt, .op3(ld_op3), .op(ld_opc), .modrm(ld_modrm), .il(ld_il), .ih(ld_ih), .dl(ld_dl),
         .dh(ld_dh), .ip(ld_ip), .ins_ip(ld_ins_ip), .idb, .p14(poll_p14), .ramen, .w_fa, .psw_brki, .psw_md,
-        .psw_ie, .psw_brk, .psw_ie_r, .tk_vec, .tk_bs, .tk_int, .tk_l(tk_lv), .ns_pin(input_levels[0]), .req_ia,
+        .psw_ie, .psw_brk, .psw_ie_r, .tk_vec, .tk_bs, .tk_int, .tk_l(tk_lv), .ns_pin(ns), .req_ia,
         .tk_ms, .ms_ch, .ms_mode, .ms_dir, .ms_hlt, .ms_end,
         .tk_dm, .dm_in, .dm_out, .dm_w, .dm_ps, .dm_pd, .dm_tend, .dm_tlast, .dm_last, .req_dk,
         .ra_next, .rb_next, .ra_data, .rb_data, .wa_en, .wa_addr, .wa_be, .wa_data,
@@ -443,7 +522,7 @@ module v35_top
         .opr_rdy, .rq_busy, .c_sgn, .c_dtrap, .c_xc, .c_snz, .c_f1, .c_dn, .rb_lo, .sig_lo,
         .flush_off, .ps_base,
         .psw_f, .flag_we, .flag_d,
-        .oc_we, .oc_wa, .oc_be, .oc_wd
+        .oc_we, .oc_wa, .oc_be, .oc_wd, .ss_shn, .ss_ci(ci_eu), .ss_co(co_eu)
     );
 
     // ---------------------------------------------------------------- (F3) the interrupt controller
@@ -451,27 +530,37 @@ module v35_top
     // prefix and arming holds) and STOP: the sequencer's take points in, the take and HALT's
     // release out, the take's parameters to the EU, the DMA take to v35_dma
     v35_intc intc (
-        .clock, .reset_n(core_reset_n), .ce_a, .ce_b, .input_levels, .intm, .ic_b,
+        .clk, .reset_n(core_reset_n), .ce_a, .ce_b, .nmi, .intp_n, .intm, .ic_b,
         .wr(sfr_wr), .ic_we, .ic_wd,
         .x_disp, .x_tki, .x_end, .x_nb, .x_nbi, .halted, .w_stop, .x_stop,
         .iack(x_ivec), .fint(x_fint),
-        .int_on, .ie(psw_ie), .ie_r(psw_ie_r), .brk(psw_brk), .pf_set, .ms_b, .ms_end, .dm_go, .dm_v, .dm_ch,
+        .int_on, .ie(psw_ie), .ie_r(psw_ie_r), .brk(psw_brk), .pf_set, .pf_pre, .ms_b, .ms_end, .dm_go, .dm_v, .dm_ch,
+        .ss_req, .frz, .pk, .ss_shn, .ss_ci(ci_intc), .ss_co(co_intc),
         .igo, .sgo, .wake(h_wake), .take_d, .dm_rs, .dm_smp, .tk_dm, .ms_hlt,
         .tk_ms, .ms_ch, .ms_mode, .ms_dir, .ms_clr, .tk_bs, .tk_lv, .tk_int,
-        .ic_if, .ispr, .tk_vec
+        .ic_if, .ispr, .tk_vec, .st_nm
+    );
+
+    // ---------------------------------------------------------------- (WO54) save state: the freeze
+    // (WO55) the shift path and the state port
+    v35_ss ss (
+        .clk, .reset_n(core_reset_n), .ce_a, .ss_req, .x_park, .frz, .ss_parked,
+        .ss_addr, .ss_din, .ss_we, .ss_rd, .ss_dout, .ss_valid,
+        .ss_sh, .ss_shn, .ci_eu, .ci_bus, .ci_intc, .ci_sfr, .ci_top, .co_eu, .co_bus, .co_intc, .co_sfr,
+        .co_top(pck[1]), .ss_a, .ss_d, .ss_rw, .ss_sw, .oc_rd, .q_st
     );
 
     // ---------------------------------------------------------------- the register RAM
     v35_regram regram (
-        .clock, .ce_a, .ce_b, .ra_next, .ra_early, .rb_early, .wa_en, .wa_addr, .wa_be, .wa_data, .ra_data, .rb_next, .rb_data,
-        .oc_ra(sfr_a[7:1]), .oc_rd, .oc_we, .oc_wa, .oc_be, .oc_wd
+        .clk, .ce_a, .ce_b, .ra_next, .ra_early, .rb_early, .wa_en, .wa_addr, .wa_be, .wa_data, .ra_data, .rb_next, .rb_data,
+        .oc_ra(sfr_a[7:1]), .oc_rd, .oc_we, .oc_wa, .oc_be, .oc_wd, .frz, .ss_a(ss_a[6:0]), .ss_d, .ss_rw
     );
     // ---------------------------------------------------------------- refresh (not served)
     wire rf_pending, rf_load;
     wire [7:0] rf_value;
     wire [23:0] rf_state_r, rf_state_e;
     v35_refresh #(.STATE_W(24)) refresh (
-        .clock, .reset_n(core_reset_n), .ce(ce_a), .en(1'b1), .rfm, .init_counter(7'(INIT_COUNTER)),
+        .clk, .reset_n(core_reset_n), .ce(ce_a), .en(1'b1), .rfm, .init_counter(7'(INIT_COUNTER)),
         .start(1'b0), .wr(1'b0), .wr_value(8'd0),
         .pending(rf_pending), .rfm_load(rf_load), .rfm_value(rf_value),
         .state_r(rf_state_r), .state_e(rf_state_e)
@@ -511,8 +600,22 @@ module v35_top
     reg chk_ob = 1'b0;
     integer chk_obn = 0;
     initial chk_ob = $test$plusargs("v35_chk");
-    always @(posedge clock) begin
-        if (chk_ob && core_reset_n && ce_a
+    // (WO55) the checks stand down while the save state holds the core frozen (no ce_a for 64 fabric
+    // clocks out of reset: the registers hold, and the scramble proof sets some off their sources on
+    // purpose) and for the first 24 CPU clocks after it (to the exit's FLUSH, which rewrites the
+    // front end's registers: the class file's DERIVED exit / flush)
+    reg [6:0] chk_age = 7'd0;
+    reg [4:0] chk_rs = 5'd31;
+    always @(posedge clk) begin
+        chk_age <= ce_a ? 7'd0 : (chk_age == 7'd127 ? 7'd127 : chk_age + 7'd1);
+        if (core_reset_n && chk_age == 7'd127)
+            chk_rs <= 5'd0;
+        else if (ce_a && chk_rs != 5'd31)
+            chk_rs <= chk_rs + 5'd1;
+    end
+    wire chk_obk = chk_ob && chk_age < 7'd64 && chk_rs >= 5'd24;
+    always @(posedge clk) begin
+        if (chk_obk && core_reset_n && ce_a
             && queue.ob !== $signed({2'b00, queue.cnt}) + $signed({loader.oadj_ref[3], loader.oadj_ref})) begin
             chk_obn = chk_obn + 1;
             if (chk_obn <= 20)
@@ -526,8 +629,8 @@ module v35_top
     // flops took the byte (tick A of this clock)
     integer chk_ttn = 0;
     wire [7:0] chk_raw = (loader.opop_b || loader.mpop_b) ? loader.sb1_b : loader.sb0_b;
-    always @(posedge clock) begin
-        if (chk_ob && core_reset_n && ce_a && loader.sload_b && !loader.flush_b
+    always @(posedge clk) begin
+        if (chk_obk && core_reset_n && ce_a && loader.sload_b && !loader.flush_b
             && loader.s_nb !== (eu.psw[15] ? chk_raw : queue.tt0[chk_raw])) begin
             chk_ttn = chk_ttn + 1;
             if (chk_ttn <= 20)
@@ -544,8 +647,8 @@ module v35_top
     // granted to an on-chip target may still be waiting to land (the internal RAM's write lands
     // at the ce_b after the landing ce_a, the SFR page's at it)
     integer chk_oln = 0;
-    always @(posedge clock) begin
-        if (chk_ob && core_reset_n && ce_a && x_disp
+    always @(posedge clk) begin
+        if (chk_obk && core_reset_n && ce_a && x_disp
             && (bus.sfr_open || (bus.g_ocmem && bus.g_kind_b == K_WRITE))) begin
             chk_oln = chk_oln + 1;
             if (chk_oln <= 20)
@@ -554,6 +657,26 @@ module v35_top
     end
     final if (chk_ob && chk_oln != 0)
         $display("v35 chk: top: %0d dispatches before an on-chip store landed", chk_oln);
+    // (work order 54) `+v35_chk`: at every freeze (the first fabric clock of `frz`) the bus is at
+    // rest (DESIGN-SS.md 3.3): no cycle running or granted, no pair's second half, no datum due, no
+    // on-chip store or read open (the bus unit); no fetch in flight, none to discard, no flush wait
+    // (the queue); the EU's request slot free, no unarmed write, no reservation; prefetch suspended
+    // and the bus unit's pend 0
+    reg chk_fq = 1'b0;
+    integer chk_ssn = 0;
+    always @(posedge clk) begin
+        chk_fq <= frz;
+        if (chk_obk && frz && !chk_fq
+            && (bus.c_valid || bus.d_v || bus.p2_v || bus.g_start_b || bus.sfr_open || bus.oc_first
+                || bus.oc_we || bus.oc_rdgo || bus.pend || queue.inflight || queue.discard || queue.fdb
+                || eu.rq_busy || eu.rq_un || eu.rq_rs || !q_susp)) begin
+            chk_ssn = chk_ssn + 1;
+            if (chk_ssn <= 20)
+                $display("v35 chk: top: the bus is not at rest at the save state's freeze at %0t", $time);
+        end
+    end
+    final if (chk_ob && chk_ssn != 0)
+        $display("v35 chk: top: %0d freezes with the bus not at rest", chk_ssn);
     /* verilator lint_on BLKSEQ */
 
     // ---------------------------------------------------------------- observation (simulation)
@@ -569,7 +692,7 @@ module v35_top
     // address), not the string routine's entry after it (`rp_e`: rep_p's E executed, the next
     // start not counted), as before the prefix had its routine
     reg         rp_e = 1'b0;
-    always @(posedge clock) begin
+    always @(posedge clk) begin
         if (!reset_n)
             rp_e <= 1'b0;
         else if (ce_a) begin
@@ -584,7 +707,7 @@ module v35_top
     wire        start_trap = loader.df.trap || (word.seq == SQ_DISPM && dec2.trap);
     reg  [19:0] o_pc = 20'hFFFF0, o_sa = 20'd0, ir_addr_c = 20'd0, o_flin = 20'd0;
     wire [19:0] o_pc_pop = o_pc + ((loader.opop_b || loader.mpop_b) ? 20'd1 : 20'd0);
-    always @(posedge clock) begin
+    always @(posedge clk) begin
         if (ce_b)
             o_flin <= ps_base + {4'd0, flush_off};
         if (!core_reset_n) begin
@@ -612,7 +735,7 @@ module v35_top
     wire        q_infl_c = bus.busy && bus.c_kind == K_FETCH;      // a fetch in flight
     // ---------------------------------------------------------------- the trace hook
     v35_trace trace (
-        .clock, .reset_n(core_reset_n), .ce_a,
+        .clk, .reset_n(core_reset_n), .ce_a,
         .g_start(bus.g_start), .g_kind(bus.g_kind), .g_addr(bus.g_addr), .g_width(bus.g_width),
         .g_len(bus.grant_len),
         .start, .epop(loader.epop), .start_trap, .entry(useq.upc), .pc(ir_addr_c),
@@ -628,6 +751,6 @@ module v35_top
 `endif
 `endif
 
-    wire unused = &{1'b0, ready, ce, x_fall, prc[7], prc[5:2],
+    wire unused = &{1'b0, ce_tb, prc[7], prc[5:2],
                     rf_pending, rf_load, rf_value, rf_state_r, rf_state_e};
 endmodule

@@ -55,7 +55,7 @@
 module v35_bus
     import v35_front_pkg::*;
 (
-    input  wire        clock,
+    input  wire        clk,
     input  wire        reset_n,
     input  wire        ce_a,          // end of a CPU clock
     input  wire        ce_b,          // (S7b) the CPU clock's second tick (the pipeline registers)
@@ -144,6 +144,10 @@ module v35_bus
     input  v35_lvn_t   lv_nx,
     input  v35_sf_t    sf_nx,
     output wire        ph_nx,
+    // (WO49, group C; one bit over the port budget, the user's ruling 2026-11-25) the last byte cycle of the
+    // EU's memory write starts on this clock (a single write's grant, a pair's second half's; off-chip):
+    // the loader's lead count restarts there (silicon, Q127: a store's N on that clock). A ce_b register
+    output reg         wl_b,
 
     // (F1, step B) the on-chip cycle (below): the SFR page's access port (a store's write: the
     // enable at ce_a, the address, width and lane-placed datum; (WO31) in the cycle's first
@@ -176,8 +180,18 @@ module v35_bus
     output reg         iostb_n,
     output wire        read_write,
     output reg         refrq_n,
-    input  wire [15:0] data_in
+    input  wire [15:0] data_in,
+    // (work order 55) save state: the shift path (v35_ss): its enable (frozen only), this
+    // segment's input and output ({gph, hold} then {hold_e, hk, hlda_n}: the timer grid's phase and
+    // the hold bits; a load leg behind each register's own enable, none on the grant)
+    input  wire        ss_shn,
+    input  wire        ss_ci,
+    output wire        ss_co
 );
+    // (WO55) the shift path's enable, a local register of v35_ss's next value (`ss_shn`): one load
+    // of the net a module, the enable's fan-out local
+    reg         ss_sh = 1'b0;
+    always @(posedge clk) ss_sh <= ss_shn;
     function automatic logic [2:0] rf_len(input logic [1:0] rfw);   // 3 + RFM.RFW
         case (rfw)
             2'd0: rf_len = 3'd3;
@@ -372,10 +386,11 @@ module v35_bus
     reg  [2:0]  g_kind_b = K_NONE, grant_len_b = 3'd0;
     reg  [19:0] g_addr_b = 20'd0;
     reg  [1:0]  g_width_b = BW_WORD, g_half_b = 2'd0;
-    always @(posedge clock) begin
-        if (!reset_n)
+    always @(posedge clk) begin
+        if (!reset_n) begin
             g_start_b <= 1'b0;       // (the strobes at ce_mid read it before the first ce_b)
-        else if (ce_b) begin
+            wl_b <= 1'b0;
+        end else if (ce_b) begin
             g_start_b <= g_start;
             g_sfr_b <= g_sfr;
             g_ia_b <= g_ia;     // (F3b) the EU's cycle granted is an acknowledge (req_ia on a read)
@@ -388,6 +403,8 @@ module v35_bus
             g_addr_b <= g_addr;
             g_width_b <= g_width;
             g_half_b <= g_half;
+            // (WO49) the grant of the last byte cycle of an off-chip EU memory write (not a pair's first half)
+            wl_b <= g_start && g_kind == K_WRITE && g_half != 2'd1 && !g_sfr;
         end
     end
 
@@ -471,7 +488,7 @@ module v35_bus
     wire        lg_a = g_fetch ? (pend || (lg && nl && dlv_fetch && lv_q.nrl)) : lg;
     wire        nl_a = g_fetch ? 1'b0 : (lg && in_f && sec_last) ? lv_q.cf : nl;
     wire        pd_a = (eu_r || req_ack || g_second) ? (pend || lv_q.c4) : gave ? pend : 1'b0;
-    always @(posedge clock) begin
+    always @(posedge clk) begin
         if (!reset_n) begin
             lg_b <= 1'b0;
             fe_b <= 1'b0;
@@ -494,7 +511,7 @@ module v35_bus
             sk_b <= gave;
         end
     end
-    always @(posedge clock) begin
+    always @(posedge clk) begin
         if (!reset_n) begin
             lg <= 1'b0;
             fe <= 1'b0;
@@ -568,7 +585,7 @@ module v35_bus
     // stood then; Q33's table holds for it as for the unarmed write, round 17). Not on the clock
     // after a fetch's last (dlv_fetch: the back-to-back case is Q33's, dc). Registers but ex
     wire        aid = !dlv_fetch && c4r && ((un_w && ex) || (rs1 && req_cyc == RQ_MEMR));
-    always @(posedge clock) begin
+    always @(posedge clk) begin
         if (!reset_n) begin
             lc_b <= 1'b0;
             wur_b <= 1'b0;
@@ -584,10 +601,10 @@ module v35_bus
             lw_b <= lw_a;
             lo_b <= lo_a;
             few_b <= g_fetch ? (pend && lw) : few;
-            fx_b <= g_fetch ? (lw && (pend || req_done)) : fx;
+            fx_b <= g_fetch ? ((lw && (pend || req_done)) || (fx && sk_b)) : fx;   // trial T3: the fetch that gave way to a boundary keeps the mark
         end
     end
-    always @(posedge clock) begin
+    always @(posedge clk) begin
         if (!reset_n) begin
             lc <= 1'b0;
             wur <= 1'b0;
@@ -652,7 +669,7 @@ module v35_bus
     // (r24, model_m CH_BNEXT, results Q42's second half) `wkbn`: the word now has no bus-wait kind
     // and is followed by a bus-idle word (the sequencer's free code flush with alt, no bi)
     reg         wkbn = 1'b0;
-    reg         aft = 1'b0, rqx = 1'b0, b4r = 1'b0, rqvr = 1'b0, ler = 1'b0, hpr = 1'b0;
+    reg         aft = 1'b0, rqx = 1'b0, b4r = 1'b0, rqvr = 1'b0, ler = 1'b0;
     reg         dst = 1'b0;                 // (qprobe round 13) the dispatch word waited on the last clock
     wire        xd = ex && wkd;                 // the dispatch word executes now (the boundary)
     wire        xf = ex && wkf;                // a FLUSH word executes now
@@ -669,13 +686,11 @@ module v35_bus
     // `fx` beside fe: also the fetch that started back to back behind a memory write with
     // nothing pending under it (Q130: MOV [d16],imm16 ; NOP, the NOP's boundary on t + 6)
     wire        gw = xd && ((pend && eu_dlv) || (b4r && !rqvr && ler) || ((fe || fx) && dlv_fetch && !dst));
-    // (fix40) HALT's stop from the clock after the word that pops HALT's opcode (`hpr`), not on that
-    // word's own clock: a fetch the line raises there still starts (Q14: nothing is fetched after
-    // the pop). Silicon, periph f4_tm's socket trace: behind RETI five refetches at PSW + 19 .. 39
-    // whatever the return address's parity, the fifth on the clock the core pops the sled's HALT
-    // when the return address is even; the core's pop-clock term cancelled it, the release then
-    // started it and the take out of HALT waited 3 clocks for it (f4_tb / f4_tm / f4_tout periods)
-    wire        fstop = hpr;
+    // (WO52) no HALT stop: the prefetcher runs in HALT as anywhere else (ROWS-INT2 section 4: behind a flush
+    // silicon makes four fetches inside HALT with no request present, and a fetch HLDRQ displaced is made
+    // after the hold). fix40's `fstop = hpr && !pend` (from the clock after the word popping HALT's opcode,
+    // a fetch pending under an EU cycle excepted) is gone with its register; STOP's suspension is the
+    // sequencer's (q_susp)
     wire        unused_hc = sf_nx.hc;      // (fix40) the pop clock's term, no longer read here
     // (r24, work order 20 A3, Q112, model_m REQ_PRI=5) behind a memory request word Y executed on a
     // fetch's last clock (`ry1`, on that fetch's delivery) no back-to-back fetch starts at all,
@@ -719,8 +734,8 @@ module v35_bus
     // (timing repair 1) the line as the grant reads it, Shannon's expansion on the queue's three
     // late facts: the request line, the five-held continuation (lv_q.r5) and the release (nrl);
     // each arm a function of registers (kept), the late facts selecting last. The same function
-    // as `line && !gw && !a1g && !fstop && !(rh && dlv_fetch) && !bnx` (`+v35_chk` every clock)
-    wire        g_c = !gw && !fstop && !(rh && dlv_fetch);
+    // as `line && !gw && !a1g && !(rh && dlv_fetch) && !bnx` (`+v35_chk` every clock; (WO52) no fstop)
+    wire        g_c = !gw && !(rh && dlv_fetch);
     wire        a1g1 = pend && eu_dlv && lo && ((A1_C1 && (ry1 || (ex && wkm && !wkr)))
                        || (A1_C2 && pl1 && ex && wkp && !req_v && !rsv && !rqo));
     wire        a1g0 = pend && eu_dlv && lo && A1_C1 && (ry1 || (ex && wkm && !wkr));
@@ -732,9 +747,9 @@ module v35_bus
     wire        fr = lv_q.nrl ? ((fetch_req && f1_1) || (lv_q.r5 && f2_1))
                               : ((fetch_req && f1_0) || (lv_q.r5 && f2_0));
 `ifndef SYNTHESIS
-    wire        fr_x = line && !gw && !a1g && !fstop && !(rh && dlv_fetch) && !bnx;
+    wire        fr_x = line && !gw && !a1g && !(rh && dlv_fetch) && !bnx;
 `endif
-    wire        gwy = line && (gw || a1g) && !fstop;
+    wire        gwy = line && (gw || a1g);
     // tick B: the stream's first boundary after this clock, and the hold
     wire        aft_n = xf ? 1'b1 : xd ? 1'b0 : aft;
     // (rules 4c, 4d, EMIN; rule 11) the boundary waits for the stream: the count below 3 for the
@@ -785,7 +800,16 @@ module v35_bus
     // that clock (lcw as the next clock will have it: the chain fetch delivered then, the count
     // then at most 5 before its releases, the armed write posted and standing)
     wire        lcw_nx = lc_b && ych_b && dlv_fetch_nx && lv.c5 && req_v && req_cyc == RQ_MEMW && !req_ia && !wur_b;
-    wire        kbp = wk_nx.disp && wk_nx.bi;
+    wire        kbp = wk_nx.disp && wk_nx.bi && !wk_nx.alt;     // (WO50) not the pop-no-release word's code (kpp)
+    // (WO50; dpop-design, dpop-rows) the bus-idle word that pops and releases nothing (v35_useq's free code dispatch
+    // with bi and alt: `kpp`; in the ROM the third word of BR far [d16] and CALL far [d16]) waits while a fetch runs,
+    // as B does; on the fetch's last clock it executes when the queue's request line is down (`lv.c4` low: more than
+    // four held, the line low) and waits one clock more when the line is up. Measured: f5_wz_n / f5_wz_o 76 windows,
+    // 28 pass, 48 hold, none against (and f5_wy_m, f5_wx_c). OPEN: why this word differs from every other bus-idle
+    // word (which hold on a fetch's last clock with the line down too) is not known. Registers and the queue's
+    // compares only (tick B's hold)
+    wire        kpp = wk_nx.disp && wk_nx.bi && wk_nx.alt;
+    wire        ppw_nx = bp_nx && !(fb_nx && fl_n && !lv.c4);
     // (qprobe round 21, spec 10 A1 / Q42's second half, model_m C_NOCH=3) the commit word that
     // releases a byte (`P C`, the kind's alt-alone code: v35_useq) waits as C, except on the
     // clock the fetch chained behind the fetch that followed a write starts (`few`: the fetch
@@ -813,20 +837,29 @@ module v35_bus
     // memory write has two clocks or more left (rule C's `fy` for a fetch, read for the EU's
     // write: the request word executes from the write's next-to-last clock). Both modes; with
     // RAMEN 1 no request word executes inside the EU's own write (F waits for the write's end)
-    wire        yw_nx = bz_nx && ck_nx == K_WRITE && r2_nx;
-    assign ph_nx = (wk_nx.disp && !wk_nx.bi && bnd_w) || (wk_nx.bi && !wk_nx.rlx && !wk_nx.alt && (bp_nx || (kbp && (b4w_nx || lcw_nx))))
+    wire        yw_nx = bz_nx && (ck_nx == K_WRITE || ck_nx == K_IO_WRITE) && r2_nx;   // trial T4: the EU's own I/O write too
+    // (WO48, README "WO48") the release word's wait: a word that releases operand bytes (rl 1 / 2) and is not a
+    // bus-idle word (the kind's free code rl=x with flush and no bi: `krl`) waits while the EU's memory write is
+    // on the pins and has a clock left after the next (`bz`, read for the EU's write alone); it may execute on
+    // the write's next-to-last clock. No RAMEN term: with RAMEN 1 the F waits keep such a word from running
+    // under an EU write (the receipts). The other terms read the kind as before: krl is excluded where rlx or
+    // flush alone was read
+    wire        krl = wk_nx.rlx && wk_nx.flush && !wk_nx.bi;
+    wire        rw_nx = krl && bz_nx && ck_nx == K_WRITE;
+    assign ph_nx = rw_nx || (wk_nx.disp && !wk_nx.bi && bnd_w) || (wk_nx.bi && !wk_nx.rlx && !wk_nx.alt && (bp_nx || (kbp && (b4w_nx || lcw_nx))))
                    || (kst && (bp_nx || b2s_nx))
-                   || (wk_nx.bi && wk_nx.alt && !wk_nx.rlx && !kst && (cbw_nx || (b2s_nx && !c3n_nx)))
+                   || (wk_nx.bi && wk_nx.alt && !wk_nx.rlx && !kst && !wk_nx.disp && (cbw_nx || (b2s_nx && !c3n_nx)))
+                   || (kpp && ppw_nx)
                    || (cr_k && (cbw_nx || b4w_nx || (b2s_nx && !few_b && !c3n_nx)))
-                   || (wk_nx.rlx && !wk_nx.bi && (wk_nx.alt ? sla_nx : sl_nx))
+                   || (wk_nx.rlx && !wk_nx.bi && !wk_nx.flush && (wk_nx.alt ? sla_nx : sl_nx))
                    || (wk_nx.rlx && wk_nx.bi && (wk_nx.alt ? (fb_nx && !fl_n) : (fy_nx || yw_nx)));
-    always @(posedge clock) begin
+    always @(posedge clk) begin
         if (!reset_n || ce_a) begin
             wkd <= wk_nx.disp && !wk_nx.bi;     // ((r24) dispatch with bi: kbp's code, a B word)
-            wkf <= wk_nx.flush && !wk_nx.alt;     // (round 23: flush with alt is the strict word)
-            wkr <= wk_nx.rlx && !wk_nx.alt;
-            wkp <= !(wk_nx.disp || wk_nx.rlx || wk_nx.bi) && (wk_nx.flush == wk_nx.alt);     // ((r24) wkbn's code is a word with no act)
-            wkbn <= wk_nx.flush && wk_nx.alt && !wk_nx.bi && !wk_nx.rlx && !wk_nx.disp;
+            wkf <= wk_nx.flush && !wk_nx.alt && !wk_nx.rlx;     // (round 23: flush with alt is the strict word; (WO48) with rlx: krl)
+            wkr <= wk_nx.rlx && !wk_nx.alt && !wk_nx.flush;     // ((WO48) rlx with flush: krl)
+            wkp <= !(wk_nx.disp || wk_nx.bi) && (wk_nx.rlx ? wk_nx.flush : (wk_nx.flush == wk_nx.alt));     // ((r24) wkbn's code is a word with no act; (WO48) krl's too: a release word as before)
+            wkbn <= wk_nx.flush && wk_nx.alt && !wk_nx.bi && !wk_nx.disp;     // ((WO48) with rlx: a release word with wk_bn's mark)
         end
         if (!reset_n) begin
             aft <= 1'b0;
@@ -840,7 +873,6 @@ module v35_bus
             c5r <= 1'b0;
             rqvr <= 1'b0;
             ler <= 1'b0;
-            hpr <= 1'b0;
         end else if (ce_a) begin
             aft <= aft_n;
             rqx <= ex && wkr;
@@ -853,10 +885,9 @@ module v35_bus
             c5r <= lv.c5;       // (r25 B6)
             rqvr <= eu_rq_nx;
             ler <= sle;
-            hpr <= sf_nx.hp;
         end
     end
-    always @(posedge clock) begin
+    always @(posedge clk) begin
         if (!reset_n) begin
             c_valid <= 1'b0;
             c_kind <= K_NONE;
@@ -907,8 +938,13 @@ module v35_bus
             hold <= hrq || !hlda_n;
             // (WO31) the divide-by-six runs from reset, every CPU clock
             gph <= gph == 3'd5 ? 3'd0 : gph + 3'd1;
-        end
+        end else if (ss_sh)
+            {gph, hold} <= {gph[1:0], hold, ss_ci};     // (WO55) the save state's shift path
     end
+    // (WO55) the shift path through this unit: {gph, hold} (gph's bit 2 into hold_e), then
+    // {hold_e, hk, hlda_n} (hold_e's bit the tail)
+    wire        ss_c1 = gph[2];
+    assign ss_co = hold_e;
 
     // ------------------------------------------------ (consol) the write datum
     // (step D's write datum latch, wd_r / wd_w, captured at B2, is gone) The EU's request datum
@@ -922,7 +958,7 @@ module v35_bus
     reg         wd_w = 1'b0;
     wire        wd_cap = busy && pos_now == 3'd1 && c_half != 2'd2
                          && (c_kind == K_WRITE || c_kind == K_IO_WRITE);
-    always @(posedge clock) begin
+    always @(posedge clk) begin
         if (ce_a && wd_cap) begin
             wd_r <= req_data;
             wd_w <= req_width;
@@ -1052,7 +1088,7 @@ module v35_bus
         hlda_n = 1'b1;
     end
 
-    always @(posedge clock) begin
+    always @(posedge clk) begin
         if (!reset_n) begin
             read_write_r <= 1'b1;
             refresh_row <= 9'd0;
@@ -1071,7 +1107,7 @@ module v35_bus
         end
     end
 
-    always @(posedge clock) begin
+    always @(posedge clk) begin
         if (!reset_n) begin
             mreq_n <= 1'b1;
             mstb_n <= 1'b1;
@@ -1092,7 +1128,8 @@ module v35_bus
                 hold_e <= hold;
                 hk <= hold_e && hold && hrq && !busy && !p2_v;
                 hlda_n <= !(hk && hold && hrq && !busy && !p2_v);
-            end
+            end else if (ss_sh)
+                {hold_e, hk, hlda_n} <= {hk, hlda_n, ss_c1};    // (WO55) the shift path
             // (F4c) a DMA transfer's cycle: DMAAK's and TC's windows
             if (ce_mid) begin
                 dk <= pins && n_dk && n_pos != n_len - 3'd1;
@@ -1178,7 +1215,7 @@ module v35_bus
     assign sfr_rdgo = oc_rdgo && !oc_ram;
     assign sfr_d = oc_sw ? {req_data[7:0], req_data[15:8]} : req_data;
     wire        g_even2 = (g_half_b == 2'd1 && !g_addr_b[0]) || (g_half_b == 2'd2 && g_addr_b[0]);
-    always @(posedge clock) begin
+    always @(posedge clk) begin
         if (!reset_n) begin
             sfr_open <= 1'b0;
             oc_first <= 1'b0;
@@ -1219,7 +1256,7 @@ module v35_bus
     wire        b3_read = n_valid && n_pos == n_len - 3'd1 && k_read(n_kind);
     assign done_nx = n_internal ? oc_data : data_in;
     assign done_ld = ce_mid && b3_read;
-    always @(posedge clock) begin
+    always @(posedge clk) begin
         if (done_ld)
             done_r <= done_nx;
     end
@@ -1254,10 +1291,24 @@ module v35_bus
     reg chk_on = 1'b0;
     integer chk_n = 0;
     initial chk_on = $test$plusargs("v35_chk");
+    // (WO55) the checks stand down while the save state holds the core frozen (no ce_a for 64 fabric
+    // clocks out of reset: the registers hold, and the scramble proof sets some off their sources on
+    // purpose) and for the first 24 CPU clocks after it (to the exit's FLUSH, which rewrites the
+    // front end's registers: the class file's DERIVED exit / flush)
+    reg [6:0] chk_age = 7'd0;
+    reg [4:0] chk_rs = 5'd31;
+    always @(posedge clk) begin
+        chk_age <= ce_a ? 7'd0 : (chk_age == 7'd127 ? 7'd127 : chk_age + 7'd1);
+        if (reset_n && chk_age == 7'd127)
+            chk_rs <= 5'd0;
+        else if (ce_a && chk_rs != 5'd31)
+            chk_rs <= chk_rs + 5'd1;
+    end
+    wire chk_ck = chk_on && chk_age < 7'd64 && chk_rs >= 5'd24;
     // (MX5c) every fabric clock: the expanded grant against the direct form, the pins' selected
     // values against the update from it
-    always @(posedge clock) begin
-        if (chk_on && reset_n && (gn !== gnt_x || pn_x !== (ce_e ? pin_f(gn) : ph) || fr !== fr_x)) begin
+    always @(posedge clk) begin
+        if (chk_ck && reset_n && (gn !== gnt_x || pn_x !== (ce_e ? pin_f(gn) : ph) || fr !== fr_x)) begin
             chk_n = chk_n + 1;
             if (chk_n <= 20)
                 $display("v35 chk: bus: the expanded grant differs from the direct form at %0t",
@@ -1266,8 +1317,8 @@ module v35_bus
     end
     // (consol) the request datum where the B2 latch was read: the pair's second half's drive
     // and an on-chip store's write
-    always @(posedge clock) begin
-        if (chk_on && reset_n && ce_a && dp_v && dp_half == 2'd2 && req_data[15:8] !== wd_r[15:8]) begin
+    always @(posedge clk) begin
+        if (chk_ck && reset_n && ce_a && dp_v && dp_half == 2'd2 && req_data[15:8] !== wd_r[15:8]) begin
             chk_n = chk_n + 1;
             if (chk_n <= 20)
                 $display("v35 chk: bus: the request datum differs from its B2 capture at %0t", $time);
@@ -1279,8 +1330,8 @@ module v35_bus
     // reaches the SFR page (its words are pairs)
     reg  [15:0] ld_d = 16'd0;
     reg         ld_w = 1'b0, ld_v = 1'b0;
-    always @(posedge clock) begin
-        if (chk_on && reset_n && ce_a) begin
+    always @(posedge clk) begin
+        if (chk_ck && reset_n && ce_a) begin
             if (ld_v && eu_dlv) begin
                 ld_v <= 1'b0;
                 if (req_data !== ld_d || req_width !== ld_w || ld_d !== wd_r || ld_w !== wd_w) begin
@@ -1307,8 +1358,8 @@ module v35_bus
     // select is the cycle's own field
     wire [2:0]  x_blen = gn.sfr ? bl_sfr : k_io(gn.kind) ? bl_io : wlen(wfld(wtc, wblk(g_addr[19:17])));
     wire        x_rdy = !gn.sfr && rdy_en && (k_io(gn.kind) ? wf_io : wfld(wtc, wblk(g_addr[19:17]))) == 2'd3;
-    always @(posedge clock) begin
-        if (chk_on && reset_n && ce_b && gn.start && (gn.blen !== x_blen || gn.rdy !== x_rdy)) begin
+    always @(posedge clk) begin
+        if (chk_ck && reset_n && ce_b && gn.start && (gn.blen !== x_blen || gn.rdy !== x_rdy)) begin
             chk_n = chk_n + 1;
             if (chk_n <= 20)
                 $display("v35 chk: bus: the granted cycle's waits differ from its address's field at %0t (fetch %0d addr %h len %0d/%0d)",
@@ -1316,15 +1367,15 @@ module v35_bus
         end
     end
     // (step D) the pins' B2 (dp_v at ce_a, not the pair's second half) is a latch capture
-    always @(posedge clock) begin
-        if (chk_on && reset_n && ce_a && dp_v && dp_half != 2'd2 && !wd_cap) begin
+    always @(posedge clk) begin
+        if (chk_ck && reset_n && ce_a && dp_v && dp_half != 2'd2 && !wd_cap) begin
             chk_n = chk_n + 1;
             if (chk_n <= 20)
                 $display("v35 chk: bus: a write's B2 without the datum latch's capture at %0t", $time);
         end
     end
-    always @(posedge clock) begin
-        if (chk_on && reset_n && ce_a) begin
+    always @(posedge clk) begin
+        if (chk_ck && reset_n && ce_a) begin
             if (g_start_b !== g_start) begin
                 chk_n = chk_n + 1;
                 if (chk_n <= 20)
@@ -1386,7 +1437,7 @@ module v35_bus
     reg diag = 1'b0;
     reg error = 1'b0, err_seen = 1'b0;
     initial diag = $test$plusargs("v35_diag");
-    always @(posedge clock) begin
+    always @(posedge clk) begin
         if (!reset_n) begin
             error <= 1'b0;
             err_seen <= 1'b0;
@@ -1404,7 +1455,7 @@ module v35_bus
     integer gdbg = 0, gdbg_t = 0;
     string gdbg_n;
     initial if ($value$plusargs("v35_gdbg=%s", gdbg_n)) gdbg = $fopen(gdbg_n, "w");
-    always @(posedge clock) begin
+    always @(posedge clk) begin
         if (gdbg != 0 && reset_n && ce_a) begin
             $fdisplay(gdbg, "g %0d free%0d rv%0d fr%0d g%0d",
                       gdbg_t, free, req_v, fetch_req,

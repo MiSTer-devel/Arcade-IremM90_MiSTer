@@ -1,5 +1,5 @@
-// M90 adapter for the nuBoard V35S core v2 (v35_top.sv and the files beside it, from
-// https://github.com/wickerwaka/nuBoard, branch v35s-harness, fpga/v35s/core).
+// M90 adapter for the nuV35 core (v35_top.sv and the files beside it, from
+// https://github.com/wickerwaka/nuV35, rtl/).
 //
 // v35_top is a pin-level model of the uPD70337 (V35 with Software Guard). This module keeps the
 // port list of the core it replaced, so m90.sv uses it unchanged, and turns the V35's pins into
@@ -10,12 +10,13 @@
 //   /IOSTB. The row is latched on /MREQ's falling edge, before the pins change to the column.
 //   `addr` is only valid while a strobe is low, so n_mreq is also only asserted then. n_bcyc is
 //   low for the whole cycle; addr[19:9] are valid while it is.
-// - Clock. `ce` is X1's rising edge (16 MHz on M90), passed to the core as x_rise; the core
-//   does not use x_fall. The core's clock is X1 divided by 2, 4 or 8 per PRC (by 8 from reset
-//   until the program writes PRC). Holding `ce` low freezes the core.
-// - Inputs. The core reads INTP0-2, NMI, INT and N/S through its port-pin inputs. N/S low
-//   (`secure`) starts the core in secure mode (PSW.MD 0), translating opcodes through the table
-//   written over secure_wr while reset is held.
+// - Clock. `ce` is X1's rising edge (16 MHz on M90), the core's `ce`. The core's clock is X1
+//   divided by 2, 4 or 8 per PRC (by 8 from reset until the program writes PRC). Holding `ce` low
+//   freezes the core.
+// - Inputs. N/S low (`secure`) starts the core in secure mode (PSW.MD 0), translating opcodes
+//   through the table written over secure_wr while reset is held. P1's pins also read NMI,
+//   INTP0-2, INT and READY, as on the part. The NMI pin is driven high while `nmi` is low.
+// - The save state port is not used yet.
 // - READY is pin P17. The core only waits for it once the program sets PMC1 bit 7 and the
 //   cycle's WTC field to 3, as on the real part; the M90 games do this for the GA25's block.
 module V35(
@@ -65,19 +66,9 @@ module V35(
 wire        pin_a0, pin_a19, pin_a18_ube;
 wire [8:0]  pin_mux;
 wire        pin_mreq_n, pin_mstb_n, pin_iostb_n, pin_rw, pin_refrq_n, pin_intak_n;
-wire [31:0] pins_out;
 
-// N/S, NMI, INTP0-2, INT/POLL; DMARQ0-1 and HLDRQ low; RxD0-1 and /CTS0-1 idle high
-wire [15:0] input_levels = {
-    3'b000, 4'b1111, 1'b0, 2'b00, intreq, n_intp2, n_intp1, n_intp0, ~nmi, ~secure
-};
-
-// {P2, P1, P0}: P1 carries NMI, INTP0-2 and INT as above and READY on P17
-wire [23:0] pins_in = {
-    8'h00,
-    ready, 2'b00, intreq, n_intp2, n_intp1, n_intp0, ~nmi,
-    8'hff
-};
+// P1 as port inputs: NMI, INTP0-2 and INT on P10-P14, READY on P17
+wire [7:0] p1_levels = { ready, 2'b00, intreq, n_intp2, n_intp1, n_intp0, ~nmi };
 
 // $readmemh paths: Quartus resolves them from the project directory, the simulator runs in sim/
 `ifdef VERILATOR
@@ -87,13 +78,19 @@ localparam string UROM_DIR = "rtl/V35/";
 `endif
 
 v35_top #(.UROM_DIR(UROM_DIR)) core(
-    .clock(clk),
-    .x_rise(ce),
-    .x_fall(1'b0),
+    .clk(clk),
+    .ce(ce),
     .reset_n(n_reset),
-    .ready(ready),
     .data_in(din),
-    .input_levels(input_levels),
+    .ns(~secure),
+    .nmi(~nmi),
+    .intp_n({ n_intp2, n_intp1, n_intp0 }),
+    .int_req(intreq),
+    .dmarq(2'b00),
+    .rxd(2'b11),
+    .cts_n(2'b11),
+    .ready(ready),
+    .hldrq(1'b0),
     .a0(pin_a0),
     .a19(pin_a19),
     .a18_ube(pin_a18_ube),
@@ -105,11 +102,23 @@ v35_top #(.UROM_DIR(UROM_DIR)) core(
     .read_write(pin_rw),
     .refrq_n(pin_refrq_n),
     .intak_n(pin_intak_n),
-    .pins_in(pins_in),
-    .pins(pins_out),
+    .p0_in(8'hff),
+    .p1_in(p1_levels),
+    .p2_in(8'h00),
+    .p0_out(), .p0_oe(), .p1_out(), .p1_oe(), .p2_out(), .p2_oe(),
+    .tout(), .sck0_n(), .dmaak_n(), .tc_n(), .hldak_n(), .clkout(), .txd(),
+    .rsck0(), .rsck0_oe(),
     .tt_we(secure_wr),
     .tt_a(secure_addr),
-    .tt_d(secure_byte)
+    .tt_d(secure_byte),
+    .ss_req(1'b0),
+    .ss_parked(),
+    .ss_addr(10'd0),
+    .ss_din(16'd0),
+    .ss_we(1'b0),
+    .ss_rd(1'b0),
+    .ss_dout(),
+    .ss_valid()
 );
 
 reg       mreq_n_q = 1'b1;
@@ -139,6 +148,6 @@ assign r_w = pin_rw;
 assign n_ube = strobe ? pin_a18_ube : 1'b1;
 assign n_intak = pin_intak_n;
 
-wire unused = &{1'b0, n_poll, turbo, pin_refrq_n, pins_out};
+wire unused = &{1'b0, n_poll, turbo, pin_refrq_n};
 
 endmodule

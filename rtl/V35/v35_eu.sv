@@ -41,7 +41,7 @@ import v35_fn_pkg::*;
 // verilator lint_on IMPORTSTAR
 module v35_eu
 (
-    input  wire        clock,
+    input  wire        clk,
     input  wire        reset_n,
     input  wire        ce_a,
     input  wire        ce_b,
@@ -101,7 +101,8 @@ module v35_eu
     // (the boundary's E_PEND)
     output wire        rqm_nx,
     // (qprobe rule 11) HALT's opcode released and HALT not yet run (the loader's ce_b register):
-    // a request posted now is granted a clock later (the port's level held low a clock)
+    // a request posted now is granted a clock later (the port's level held low a clock; (WO53)
+    // by a post word that did not wait: `ex_w`)
     input  wire        hp_b,
     // to the sequencer (registers; rb_lo tick B)
     output wire        opr_rdy,
@@ -163,13 +164,22 @@ module v35_eu
     input  wire        oc_we,
     input  wire [6:0]  oc_wa,
     input  wire [1:0]  oc_be,
-    input  wire [15:0] oc_wd
+    input  wire [15:0] oc_wd,
+    // (work order 55) save state: the shift path (v35_ss): its enable (frozen only), this
+    // segment's input and output ({psw, ta}: the PSW and tmpa, the restart PC, loaded in place)
+    input  wire        ss_shn,
+    input  wire        ss_ci,
+    output wire        ss_co
 );
+    // (WO55) the shift path's enable, a local register of v35_ss's next value (`ss_shn`): one load
+    // of the net a module, the enable's fan-out local
+    reg         ss_sh = 1'b0;
+    always @(posedge clk) ss_sh <= ss_shn;
     // ------------------------------------------------------------ registered state
     // (F3b) N/S as last sampled: every fabric clock, no enable (the pin's sampler; (step C) moved
     // in from v35_top, its only reader the PSW's MD here)
     reg        ns = 1'b1;
-    always @(posedge clock)
+    always @(posedge clk)
         ns <= ns_pin;
     reg [15:0] psw = 16'hF002;
     // (F1) the on-chip write's segment hit: the current bank's (PSW.RB) DS0 / SS / DS1 slot,
@@ -239,7 +249,7 @@ module v35_eu
     reg [15:0] sist = 16'd0;
     wire [1:0] sist_k = ip[1:0] - 2'd1 - {1'b0, fmt_nx.has_modrm} - pist;
     wire [2:0] sist_d = {1'b0, sist_k} + {2'b00, fmt_nx.has_modrm};
-    always_ff @(posedge clock)
+    always_ff @(posedge clk)
         if (ce_a)
             sist <= ip + {13'h1FFF, ~sist_d};
     v35_mul_t  mul = '0;
@@ -251,8 +261,19 @@ module v35_eu
     reg        rq_v = 1'b0, rq_word = 1'b0, rq_pair = 1'b0, rq_out = 1'b0, rq_rd = 1'b0;
     reg        rq_wr = 1'b0, rq_io = 1'b0, opr_v = 1'b0;
     // (qprobe rule 11) the request posted while HALT was released: the port's level held low
-    // on the clock after the post (the grant a clock later)
+    // on the clock after the post (the grant a clock later). (WO53) Only for a post whose word
+    // did not wait (`ex_w`: the last clock's word executed, so this word is fresh). The rule's
+    // specification (validation/v35s/qprobe/model.py HALT_HOLD) holds the cycle's due clock, the
+    // request word X + 4, by one; the post word's next clock is that due clock only when the
+    // post word ran without waiting (OUT imm8's post-E word at X + 3, OUT DW's G at X + 3). A
+    // post word that waited (the boundary's wait for a cycle running, rule 4a / 7; G's for the
+    // bus, rule 10; the slot) runs on that cycle's last clock or later, so the due clock plus
+    // one is already behind it and the request goes on the next clock (the cycle it waited for
+    // has used up the held clock). Silicon: int-rows4 section 5, OUT 80h,AW ; HALT (f5_lg_a10
+    // `out`, a fetch started on OUT's E clock): the I/O write on HALT's first clock, all 16
+    // windows; the corpus's END (OUT DW,AW ; HALT, G fresh) keeps the held clock
     reg        rq_hd = 1'b0;
+    reg        ex_w = 1'b1;
     reg [1:0]  rq_cyc = RQ_MEMR;
     reg [19:0] rq_addr = 20'd0;
     reg [15:0] rq_off = 16'd0, opr = 16'd0;
@@ -346,7 +367,7 @@ module v35_eu
     // ce_a. The bank is psw.RB as it stands: no write changes PSW's bits 14:12 (the ALU's flag
     // results and POP PSW's write keep them; `+v35_chk` checks the address against ra_next)
     wire       weff_n = wf(word_nx.wid, fmt_nx.w);
-    always @(posedge clock) begin
+    always @(posedge clk) begin
         if (!reset_n)
             weff <= wf(word_nx.wid, fmt.w);
         else if (ce_a)
@@ -363,7 +384,7 @@ module v35_eu
     reg  [1:0] fw_be = 2'd0;
     reg  [6:0] fw_a = 7'd0;
     reg [15:0] fw_d = 16'd0;
-    always_ff @(posedge clock) begin
+    always_ff @(posedge clk) begin
         if (ce_a) begin
             la_e <= sa_n[5:4];
             lb_e <= sb_n[5:4];
@@ -379,7 +400,7 @@ module v35_eu
     // registered at ce_a from the PSW and the format as they stand (both settle before a
     // string routine's first step: the format at the dispatch, DIR by an earlier instruction)
     reg [15:0] stepk = 16'd1;
-    always_ff @(posedge clock) begin
+    always_ff @(posedge clk) begin
         if (ce_a)
             stepk <= psw[V35_PSW_DIR] ? (fmt.w ? 16'hFFFE : 16'hFFFF) : (fmt.w ? 16'd2 : 16'd1);
     end
@@ -387,7 +408,7 @@ module v35_eu
     // ------------------------------------------------------------ (S7b) the ce_b registers
     reg  [1:0] la_b = 2'd0, lb_b = 2'd0;
     reg        ack_b = 1'b0;
-    always_ff @(posedge clock) begin
+    always_ff @(posedge clk) begin
         if (ce_b) begin
             la_b <= sa[5:4];
             lb_b <= sb[5:4];
@@ -466,7 +487,7 @@ module v35_eu
     wire [15:0] va_e = lane(fwd(ra_data, rae_q), la_e);
     wire [15:0] vb_e = lane(fwd(rb_data, rbe_q), lb_e);
     reg  [15:0] x_b = 16'd0, y_b = 16'd0;
-    always_ff @(posedge clock) begin
+    always_ff @(posedge clk) begin
         if (ce_b) begin
             x_b <= word.ax == SR_RA ? va_e : word.ax == SR_RB ? vb_e : x_o;
             // (MX4) AL_STEP's y: the string unit's step (stepk, a register), so the step shares
@@ -493,7 +514,7 @@ module v35_eu
         srcq = src_v(s, va_e, vb_e);
     endfunction
     reg  [15:0] aq_b = 16'd0;
-    always_ff @(posedge clock) begin
+    always_ff @(posedge clk) begin
         if (ce_b)
             aq_b <= word.ea == EA_DISP ? {dh, dl}
                   : word.d1 == MD_ADDR ? srcq(word.s1) : word.d2 == MD_ADDR ? srcq(word.s2) : addr;
@@ -521,7 +542,7 @@ module v35_eu
     always_comb mf_q = v35_mul_fin(mul, word.alu == AL_MULF ? mdw : 1'b0, psw, mf_f);
     reg   [31:0] mf_b = 32'd0;
     reg   [15:0] mfn_b = 16'd0;
-    always_ff @(posedge clock) begin
+    always_ff @(posedge clk) begin
         if (ce_b) begin
             mf_b <= mf_q;
             mfn_b <= mf_f;
@@ -805,7 +826,7 @@ module v35_eu
     // loads OPRW is its arming word, the word with KW: uasm arming_words)
     wire        k_nx = word_nx.d1 == MD_OPRW || word_nx.d2 == MD_OPRW;
     wire        k_cur = k_q;
-    always_ff @(posedge clock) begin
+    always_ff @(posedge clk) begin
         if (!reset_n || ce_a) begin
             p_q <= word_nx.bus != BQ_NONE && word_nx.bus != BQ_RSV;
             k_q <= k_nx;
@@ -824,7 +845,7 @@ module v35_eu
                                 : ds0)
                      : (ea_ss_q && word.seg != SG_DSP) ? ss : ds0;
     reg  [15:0] segv_b = 16'd0;
-    always_ff @(posedge clock)
+    always_ff @(posedge clk)
         if (ce_b)
             segv_b <= segv_e;
     wire [15:0] segv = segv_b;
@@ -865,7 +886,7 @@ module v35_eu
     // it (loaded at ce_a from the SFR register), so wr_run (from ce_a registers) and wr_run_nx
     // (their D nets, read with RAMEN itself) agree on the clock PRC changes
     reg         ramen_a = 1'b1;
-    always_ff @(posedge clock)
+    always_ff @(posedge clk)
         if (!reset_n || ce_a)
             ramen_a <= ramen;
     wire        wr_run = rq_out && rq_wr && !rq_io && !req_done && ramen_a;
@@ -893,7 +914,7 @@ module v35_eu
     // write is posted on the word before K (k_nx), where the term is 0 either way: the same
     // value on every clock (`+v35_chk`: a MEMWD post with the next word not K is reported)
     wire        rq_unv_nx = post ? (word.bus == BQ_MEMWD) : (ex_b && k_cur) ? 1'b0 : rq_un;
-    assign req_v_nx = rq_v_nx && !(post && hp_b) && !(rq_unv_nx && !k_nx);
+    assign req_v_nx = rq_v_nx && !(post && hp_b && ex_w) && !(rq_unv_nx && !k_nx);
     wire        rq_out_nx = post ? 1'b1 : (req_done && rq_out) ? 1'b0 : rq_out;
     wire        rq_rd_nx = post ? b_rd : rq_rd;
     wire        rq_wr_nx = post ? (b_mw || word.bus == BQ_IOW) : rq_wr;
@@ -936,7 +957,10 @@ module v35_eu
     assign ps_base = {ps, 4'd0};
 
     // ------------------------------------------------------------ the end of the clock (ce_a)
-    always_ff @(posedge clock) begin
+    // (WO55) the save state's shift path through this module: {psw, ta}, psw's bit 15 the tail
+    wire [31:0] ss_cv = {psw, ta};
+    assign ss_co = ss_cv[31];
+    always_ff @(posedge clk) begin
         if (!reset_n) begin
             psw <= {ns, 15'h7002};      // (F3b) MD from N/S at reset (the data book)
             ds1 <= 16'd0;
@@ -1056,7 +1080,14 @@ module v35_eu
                     // stale start)
                     if ((word.pfx || word.ea == EA_REP) && !pist_v)
                         pist <= ins_ip[1:0];
-                end
+                end else if (word.halt)
+                    // (WO53) a HALT that has been entered is a completed instruction: its halt
+                    // word drops the prefixes' start, so a take out of the loop (`halt redisp`,
+                    // intr's ist) pushes the loader's ins_ip, the offset behind HALT (its hw_b
+                    // load), whatever prefix stood in front (silicon, int-rows4 section 5:
+                    // DS1: HALT, NMI, HALT + 1 in all 16 windows of f5_lg_a19). A string's take
+                    // point has no halt word: its re-entry at the first prefix is unchanged
+                    pist_v <= 1'b0;
                 if (word.pfx) begin
                     if (word.ea == EA_REP) begin
                         pfx_v <= 1'b1;
@@ -1075,7 +1106,8 @@ module v35_eu
                 pfx_c <= word.e && !word.pfx && !fmt.seg[2] && word.ea != EA_REP && !ramen_a;
             end
             // the request
-            rq_hd <= post && hp_b;
+            rq_hd <= post && hp_b && ex_w;     // (WO53) a fresh post word only (ex_w above)
+            ex_w <= ex_b;
             // (round 18, A1) the announcement: from the reserving word to the post
             if (rsv_w)
                 rq_rs <= 1'b1;
@@ -1133,7 +1165,8 @@ module v35_eu
                 psw[5] <= flag_d[1];
                 psw[3] <= flag_d[0];
             end
-        end
+        end else if (ss_sh)
+            {psw, ta} <= {ss_cv[30:0], ss_ci};      // (WO55) the save state's shift path
     end
     function automatic logic [15:0] seg_merge(input logic [15:0] old);
         seg_merge = {oc_be[1] ? oc_wd[15:8] : old[15:8],
@@ -1162,7 +1195,7 @@ module v35_eu
     // the divide error raised (a strobe at the word's end): the function bench's o_div_trap
     // (fpga/v35s/v35_core2_tb.sv reads eu.trap_o; no port carries it)
     reg        trap_o = 1'b0;
-    always_ff @(posedge clock) begin
+    always_ff @(posedge clk) begin
         if (!reset_n)
             trap_o <= 1'b0;
         else if (ce_a)
@@ -1172,15 +1205,29 @@ module v35_eu
     reg chk_on = 1'b0;
     integer chk_n = 0;
     initial chk_on = $test$plusargs("v35_chk");
-    always @(posedge clock) begin
-        if (chk_on && (weff !== wf(word.wid, fmt.w) || sz !== (sigma == 16'd0)) && reset_n) begin
+    // (WO55) the checks stand down while the save state holds the core frozen (no ce_a for 64 fabric
+    // clocks out of reset: the registers hold, and the scramble proof sets some off their sources on
+    // purpose) and for the first 24 CPU clocks after it (to the exit's FLUSH, which rewrites the
+    // front end's registers: the class file's DERIVED exit / flush)
+    reg [6:0] chk_age = 7'd0;
+    reg [4:0] chk_rs = 5'd31;
+    always @(posedge clk) begin
+        chk_age <= ce_a ? 7'd0 : (chk_age == 7'd127 ? 7'd127 : chk_age + 7'd1);
+        if (reset_n && chk_age == 7'd127)
+            chk_rs <= 5'd0;
+        else if (ce_a && chk_rs != 5'd31)
+            chk_rs <= chk_rs + 5'd1;
+    end
+    wire chk_ck = chk_on && chk_age < 7'd64 && chk_rs >= 5'd24;
+    always @(posedge clk) begin
+        if (chk_ck && (weff !== wf(word.wid, fmt.w) || sz !== (sigma == 16'd0)) && reset_n) begin
             chk_n = chk_n + 1;
             if (chk_n <= 20)
                 $display("v35 chk: eu: the registered width off the word at %0t", $time);
         end
     end
-    always @(posedge clock) begin
-        if (chk_on && reset_n && ce_a) begin
+    always @(posedge clk) begin
+        if (chk_ck && reset_n && ce_a) begin
             if (x_b !== x_l || y_b !== y_l || mf_b !== mf_q || mfn_b !== mf_f || segv_b !== segv_e) begin
                 chk_n = chk_n + 1;
                 if (chk_n <= 20)
@@ -1203,20 +1250,20 @@ module v35_eu
     // (qprobe round 12, A2) an unarmed write is granted only on the clock its datum is loaded
     // (K executes): never on the pins before its datum; (qprobe round 16) a MEMWD post is on the
     // word before K (req_v_nx's unarmed term above reads it so)
-    always @(posedge clock) begin
-        if (chk_on && reset_n && ce_a && post && word.bus == BQ_MEMWD && !k_nx) begin
+    always @(posedge clk) begin
+        if (chk_ck && reset_n && ce_a && post && word.bus == BQ_MEMWD && !k_nx) begin
             chk_n = chk_n + 1;
             if (chk_n <= 20)
                 $display("v35 chk: eu: a MEMWD post not followed by K at %0t", $time);
         end
         // (qprobe round 18, A1) the announcement ends at its post, inside the routine: a second
         // reserving word, or an E word, while it stands is reported
-        if (chk_on && reset_n && ce_a && rq_rs && ex_b && (word.bus == BQ_RSV || word.e)) begin
+        if (chk_ck && reset_n && ce_a && rq_rs && ex_b && (word.bus == BQ_RSV || word.e)) begin
             chk_n = chk_n + 1;
             if (chk_n <= 20)
                 $display("v35 chk: eu: a reservation not ended by its post at %0t", $time);
         end
-        if (chk_on && reset_n && ce_a && ack_b && rq_un && !(ex_b && k_cur)) begin
+        if (chk_ck && reset_n && ce_a && ack_b && rq_un && !(ex_b && k_cur)) begin
             chk_n = chk_n + 1;
             if (chk_n <= 20)
                 $display("v35 chk: eu: an unarmed write granted before its datum at %0t", $time);
@@ -1225,8 +1272,8 @@ module v35_eu
     // (work order 27) the POST and KW flops against the word's fields: POST always; KW is a
     // word that loads OPRW, and while an unarmed write stands it is exactly that
     wire        k_word = word.d1 == MD_OPRW || word.d2 == MD_OPRW;
-    always @(posedge clock) begin
-        if (chk_on && reset_n && (p_q !== (word.bus != BQ_NONE && word.bus != BQ_RSV)
+    always @(posedge clk) begin
+        if (chk_ck && reset_n && (p_q !== (word.bus != BQ_NONE && word.bus != BQ_RSV)
                                   || (k_q && !k_word) || (rq_un && k_q !== k_word))) begin
             chk_n = chk_n + 1;
             if (chk_n <= 20)

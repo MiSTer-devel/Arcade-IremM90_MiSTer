@@ -2,6 +2,52 @@
 
 Design record: `docs/v35s-core-v2.md`. This README holds the per-directory notes.
 
+## Top-level interface (`v35_top`)
+
+One clock, `clk` (the fabric clock); every register in the core is clocked by it. `ce` is the
+enable of X1's rise: the CPU clock is 2, 4 or 8 of them (PRC.PCK; 8 from reset). The input
+pins are asynchronous: each lands in a register (two flops for the ports, READY and HLDRQ)
+before any logic reads it. An output is a register or a gate of registers.
+
+| Port | Dir | Width | Meaning |
+|---|---|---|---|
+| `clk` | in | 1 | fabric clock |
+| `ce` | in | 1 | X1's rise (the CPU clock's divider counts these) |
+| `reset_n` | in | 1 | RESET, active low |
+| `data_in` | in | 16 | D15-D0 as the bus drives them (sampled mid-B3) |
+| `ns` | in | 1 | N/S: 1 normal, 0 secure (MD at an interrupt entry) |
+| `nmi` | in | 1 | NMI (edge by INTM ESNMI) |
+| `intp_n` | in | 3 | /INTP0-2 (each edge by INTM ES0-2) |
+| `int_req` | in | 1 | INT, high requests (read while PMC1 bit 4 selects P14's INT; POLL reads it while PM1 bit 4 makes P14 an input) |
+| `dmarq` | in | 2 | DMARQ0/1, high requests |
+| `rxd` | in | 2 | RxD0/1 (idle high) |
+| `cts_n` | in | 2 | /CTS0/1 |
+| `ready` | in | 1 | READY, low extends a bus cycle; read only while PMC1 bit 7 selects P17's READY. The only source of READY |
+| `hldrq` | in | 1 | HLDRQ, high requests the bus; read only while PMC2 bit 7 selects P27's HLDRQ. The only source of HLDRQ |
+| `p0_in`, `p1_in`, `p2_in` | in | 8 each | the port pins' levels; a bit in input mode reads its pin (P10-P12 read NMI, /INTP0-1; P17 / P27 read their pins, not `ready` / `hldrq`) |
+| `a0`, `a19`, `a18_ube`, `mux_address` | out | 1, 1, 1, 9 | the multiplexed address (B1 row, B2 column / /UBE) |
+| `data_out` | out | 16 | the write datum |
+| `mreq_n`, `mstb_n`, `iostb_n`, `read_write`, `refrq_n` | out | 1 each | the bus strobes, R/W, /REFRQ |
+| `intak_n` | out | 1 | /INTAK (P13 while PMC1 bit 3 selects it; 1 otherwise) |
+| `p0_out`, `p1_out`, `p2_out` | out | 8 each | the ports' pin levels: the latch in output mode, the selected output function (CLKOUT on P07, /INTAK, TOUT, /SCK0, /DMAAK0/1, /TC0/1, /HLDAK); where the enable is 0 the level last driven |
+| `p0_oe`, `p1_oe`, `p2_oe` | out | 8 each | 1: the CPU drives the bit (output mode, or an output function selected). P10-P12, P20, P23, P27: always 0 |
+| `tout` | out | 1 | TOUT as P15 shows it; 1 while PMC1 bit 5 does not select it |
+| `sck0_n` | out | 1 | /SCK0 as P16 shows it; 1 while PMC1 bit 6 does not select it |
+| `dmaak_n` | out | 2 | /DMAAK0 (P21) / /DMAAK1 (P24); each 1 while PMC2 bit 1 / 4 does not select it |
+| `tc_n` | out | 2 | /TC0 (P22) / /TC1 (P25); each 1 while PMC2 bit 2 / 5 does not select it |
+| `hldak_n` | out | 1 | /HLDAK as P26 shows it; 1 while PMC2 bit 6 does not select it |
+| `clkout` | out | 1 | CLKOUT as P07 shows it; 1 while PMC0 bit 7 does not select it (CLKOUT's level in STOP). `p0_out[7]` / `p0_oe[7]` carry it as before |
+| `txd` | out | 2 | TxD0/1, always driven (idle high) |
+| `rsck0`, `rsck0_oe` | out | 1, 1 | the /CTS0 pin's output: channel 0's RSCK0 while `rsck0_oe` (its I/O interface mode); else the level last driven |
+| `tt_we`, `tt_a`, `tt_d` | in | 1, 8, 8 | the secure mode's translation table's load port (load it in reset) |
+| `ss_req`, `ss_parked`, `ss_addr`, `ss_din`, `ss_we`, `ss_rd`, `ss_dout`, `ss_valid` | in / out | | save state (work orders 54, 55 below; tie `ss_req`, `ss_we`, `ss_rd` low when unused) |
+
+The named function outputs and every `p*_out` / `p*_oe` / `rsck0*` bit move on the same fabric
+clock (they are read off v35_sfr's pin register and enables registered beside it); `txd`,
+`rsck0` and the port bits are that register's bits. The harness (`fpga/v35s/v35s_harness.sv`)
+packs them back into its recorder's pin vector ("Pin vector") and unpacks its input levels
+(register 8E) into the named inputs.
+
 ## MX0: the microprogram, the registered-ROM sequencer, the register-form routines
 
 Design: `docs/v35s-mechanisms.md` (sections 3, 4, 7, 8). MX0 replaces the fitted sequencer
@@ -10262,3 +10308,278 @@ bodies, no second body. With RAMEN 1 every routine keeps its clocks. Record: bui
   posts nothing but is still the request's place (BRK's pushes, max(W + 8, L + 5) at 2 waits).
 - Not built: PREPARE, PUSH DS0 (a release mark in front of the early end, still in design), CALL memptr16's other
   modes, CALL near / far behind a store lead at 2 waits, BRKV's full-queue leads.
+
+## Work order 48: RAMEN round 5 (the early release, the release word's wait, REP CMPM's first element, PREPARE's copy loop)
+
+Built on work order 47's candidate (REP CMPBK as landed). Source: build/overseer/ramen-design5 DESIGN5.md and the
+store-set groups f5_wv_e / f / g / ha / hc / i. Record: build/overseer/wo48/rtl.md. No new port, no budget change.
+
+- **`er`, the early end with the release a word ahead (sequencer).** The vk bit with the flush bit on a plain word.
+  With RAMEN 0 the word releases the next opcode, the word after it is the E word (no release of its own: `e2_q`),
+  the word after that the dispatch (the early end's `ee_q` / `ed_q`); with RAMEN 1 a word with no act; never a FLUSH
+  word. PUSH sreg: silicon starts a fetch a clock ahead of the early end's E.
+- **The release word's wait (bus unit).** A word that releases operand bytes (rl 1 / 2) and is not bus-idle waits
+  while the EU's memory write is on the pins with a clock left after the next. The sequencer presents it as a free
+  code of the word kind (`wk_nx`: rl=x with flush, no bi; alt keeps CH_BNEXT's mark); the bus unit's other readers
+  of the kind (the slot term, wkf, wkr, wkp, wkbn) keep their meaning. No RAMEN term.
+- **REP CMPM:** the first read a mode post, the access wait with IY's step, the datum wait on the post's fifth word
+  (the compare on the datum as it arrives); the first element writes CW on its own book clocks, the loop and its
+  take point unchanged. REP CMPBK stays as landed (one body cannot give its RAMEN 0 clocks with today's take point).
+- **PREPARE:** one word with no act in front of every copy after the first (RAMEN 1, levels 3 and up: silicon's
+  copies after the first are a clock later); the tail is written twice and shared.
+- **REP STM / REP MOVBK:** the exit's bus-idle word is a word with no act in every reachable RAMEN 1 state.
+- **The 40-bit format's NT pages** are full (X NT 48, Y NT 48 of 48). The assembler's feedback loop also gives back
+  the layout-made jumps of an NT entry when a source jump finds the page full (`_nt_room`); a jump costs no clock.
+- validation/v35s/qprobe/tools/romcheck.py reads fa / p1 / p0 / er as the sequencer does at RAMEN 1.
+
+## Work order 49: one batch of measured fixes (BRKV, PREPARE, BRKCS / RETRBI / the bank entry, RET far imm16, SHL [m],CL, the bit-field head, PUSH sreg / RET imm16, TOUT's pin, the give-way, the I/O write's wait, HALT's stop, the store's release, the stream's segment)
+
+Sources: build/overseer/r1-left (items 1 to 5), build/overseer/miss339 (trials 1, 2a; group C), build/overseer/progsets
+(P1 to P4), build/overseer/miss339-rows (trial A), build/overseer/miss339-rows2 (trial F). Record: build/overseer/wo49/rtl.md. ROM 1,950 -> 1,959 words; the
+40-bit format unchanged. One bit over the port budget (the user's ruling of 2026-11-25): `wl_b`, bus -> loader.
+
+- **BRKV:** BRK 3's first three words, then the V test on the fourth word (not taken `. . B . N .`; taken: BRK 3's
+  body from its fourth word). OPEN: why the test stands on the fourth word.
+- **PREPARE:** the level byte released one word later (`PP2 . P`). OPEN.
+- **BRKCS reg16** `P . BP . . B . . . . . F N .` (the 0F page's ModR/M head, the sixth word bus-idle); **RETRBI** the
+  page's bus-idle third word; **the interrupt's bank-switch entry** runs BRKCS's words from that routine's first (two
+  words and a bus-idle word in front of the switch): OPEN, an inference from one distance (30 clocks for 27).
+- **RET far imm16** on RET far's measured words: `. . Y D . . Y D . . F N .`, the immediate released on the second
+  datum word; the fixed delays and SUSP gone. OPEN: the extra word between the reads, the release's word.
+- **SHL / shift [m],CL:** the fourth word a slot word (`rl=x`) as the register form's (was bus-idle). Every socket run
+  with a memory shift by CL or RET far (qprobe rounds 8, 14, 26) is equal before and after.
+- **EXT / INS (both forms):** the head's fourth word a plain bus-idle word, the fifth the commit word (`bi alt`).
+  Round 24's socket set loses nothing (482 -> 498 of 540).
+- **PUSH sreg / RET imm16:** the request word the third word, the word with no act behind it (the cycle due five
+  clocks after Y; a five-clock fetch at 2 waits separates the placements). OPEN.
+- **TOUT's pin** copied at ce_rd as the port bits (v35_sfr `otout`); **the give-way** keeps `fx` on the fetch that
+  gave way; **the request word's wait** for the EU's own I/O write as for its memory write (`yw_nx`); **HALT's fetch
+  stop** does not cancel a fetch pending behind the EU's cycle (`fstop = hpr && !pend`).
+- **The store's release on the write's last byte cycle (Q127):** v35_bus `wl_b` (a ce_b register: the last byte
+  cycle of an off-chip EU memory write granted now: a single write, a pair's second half) restarts the loader's
+  decode-lead count `lc` as a release would, while the count runs from a release (lc below 4).
+- **The stream's segment:** v35_queue `fps`, the fetch's segment base, loaded with ps_base where pfp takes a flush's
+  offset (and in reset); `fetch_addr = fps + pfp`. A fetch of the old stream up to and on the flush clock goes out at
+  the old PS; MOV PS leaves the fetch segment until the next flush (silicon: f5_wy_p / f5_wy_q). The function bench
+  presets `fps` with PS.
+- Gate tools: validation/v35s/phase.py reads f5_ph_e / e1's socket receipts by their delay tag (`socket-d3676`), so
+  `gate` with no names compares every program; validation/v35s/clkout.py compares clk_pck's anchors that the socket
+  reached (silicon's bus stops after its fX/2 -> fX/4 change); the clk sim receipts regenerated.
+
+## Work order 50: HALT as a microcode loop, EI's restart a register late (P5), the request as its strobe raises it (P8), the far [d16] pop word
+
+Sources: build/overseer/int-design (DESIGN-INT sections 1, 2, 3.1, 3.2), build/overseer/dpop-design and dpop-rows.
+Record: build/wo50/NOTES.md of the work order's worktree. ROM 1,959 -> 1,966 words; the 40-bit format, SEQ and
+condition codes and NT pages unchanged; no port budget row changed. P6 (the controller's bus cycle) is not built.
+
+- **HALT's loop (urom/core.uasm `halt`):** two halt words alternate, B (`hl_b`, HALT's first word: the release test)
+  and A (`hl_a`: the take test), so each test is made every second clock. On a halt word the condition field reads
+  the loop's tests (v35_useq, both condition muxes): DN the controller's wake (`wake`, tick B `wk_b`), SGN
+  the take (`sgo`). Release: `e seg=NBI` (the instruction after HALT runs first; the take follows at its end). Take
+  (IE 1): two halt words under the take, then `halt redisp`: the dispatch with no E and no fetch; the loader sets
+  `ins_ip` from `ip` on the halt word (the pushed PC behind HALT) and clears `hp` on the word behind a dispatch.
+  `halted` is the standing word's halt bit (no stall state); the queue is suspended from the loop's second clock
+  (`hl_q`), so a fetch pending at HALT's pop is still made.
+- **v35_intc in HALT:** `hb` marks A's clock (B is `halted && !hb`); the IE 0 count starts at B in the slot's second
+  clock or the level's first clock behind it and is `ACK + RESP - 4` (the stall's `ACK + RESP - 2` less the loop's
+  two words); R's wake term at `rq_c == 2`; the take test in HALT is NMI's and the offer from `rq_c <= 1` (`g_ih`);
+  `nb_r` / `ne` are loaded on every clock of the loop. **OPEN:** the IE 1 take's phase (the first take 4 clocks early
+  or late in most f5_la_a / b / e / g frames; rows H1).
+- **STOP (urom/xfer_stop.uasm):** the mark word (`halt cnt=stop`), then B and a jump word (no take test);
+  `x_stop` is not raised again under the release (`!wk_b`).
+- **P5:** EI's restart of the scan a register behind IE's rise (`rs_e`), and INT's claim sees the rise through the
+  same register (`eu_q` in `r_set_i`; banks f3_int).
+- **P8:** the scan reads `ic_if | pf_set | pf_pre`: a request in the clock its strobe raises the flag, and the
+  timers' count-outs as they are made (v35_timer `tfp`, v35_sfr `pf_pre`).
+- **The far [d16] pop word (BR far [d16], CALL far [d16], the third word `pop=dh bi`):** v35_useq presents a bus-idle
+  word that pops and releases nothing on the kind's free code dispatch + bi + alt; v35_bus `kpp` waits as B but
+  executes on a fetch's last clock when the request line is down (`lv.c4` low). **OPEN:** measured (76 windows: 28
+  pass, 48 hold), not explained: every other bus-idle word holds there.
+- **HALT's take test agrees with the dispatch (item 8):** in HALT the loop's take test `sgo` is
+  `!nb_r && (nmi_v || g_ih)`: the dispatch's own term `igo` read ahead through the same registers (in HALT no
+  instruction runs, so `nb_r`, `ie_r`, `mi_arm` and the request's hold stand still from A to `halt redisp`; NMI's
+  `ne` and the offer's `ie_e` follow `nmi_v` and the line's end a clock behind). Without `!nb_r` A could say yes
+  where `halt redisp` takes nothing and waits for a fetch the stopped prefetcher never makes (int-design2
+  DESIGN-INT2 5.1). The directed sweep validation/v35s/haltsweep.py (simulation only) puts a stored TMIC0 IF, an
+  INTP0 edge and a DMA request at every half clock around HALT's pop, IE 1 and IE 0; every program must end.
+- **INTP's sampler half a clock later (item 9):** INTP0-2 are sampled at ce_b (`lvh`), the edge formed at the end
+  of that clock (`!dv`) and the flag's count INTP_DLY - 1 behind it: silicon samples 8 to 12 ticks of 32 behind
+  the clock boundary (introws section 2); the flag lands where it did. NMI's sampler is unchanged.
+
+## Work order 52: HALT does not stop the prefetcher
+
+- **Silicon (ROWS-INT2 section 4, two socket sessions):** HALT does not stop the prefetcher. Behind a flush it makes
+  four fetches (7 bytes) inside HALT with no request present, at F, F+3, F+6, F+9; a fetch HLDRQ displaced is made
+  after the hold, inside HALT, until the queue is full.
+- **Built:** both of HALT's prefetch stops are gone. v35_bus: fix40's `fstop = hpr && !pend` (from the clock after
+  the word popping HALT's opcode) and its register `hpr`; `g_c`, `fr_x` and `gwy` lose the term. v35_useq: the
+  queue's suspension in HALT's loop (`halted && hl_q`) is now STOP's alone: `sq`, the last clock's word was a halt
+  word of STOP's loop from its mark word (`w_stop`) on, so `halted && sq` is the old term clock for clock in STOP
+  (STOP's mark is its first halt word; HALT's opcode alone sets `hp`, STOP's routine has no `hlt`). The loader's
+  `hp` stays: the boundary's stream wait (`ews`) and the EU's `hp_b` still read it.
+- **Result:** the eight windows of introws2's B.2 sets that stood still for good now end; f5_le_bor / ber make the
+  four fetches at silicon's clocks in all 32 windows; behind a hold the core now fetches, its first fetch 1.5 clocks
+  behind /HLDAK's rise as on silicon (the rise itself is one clock early: open, see build/overseer/wo52/NOTES.md).
+- `introws2 gate` (new): every set against the socket; the B.2 sets window by window against one-window runs
+  (`sim1`, bounded), fetch addresses and the pushed PC relative to the window's HALT.
+
+## Work order 53: a prefixed HALT is a completed instruction; rule 11's held clock only for a fresh post
+
+- **DS1: HALT (int-rows4 section 5, f5_lg_a19: silicon pushes HALT + 1 in all 16 windows).** The core pushed the
+  prefix's offset in 8 of 16 (the take straight out of the loop, `halt redisp` into intr) and entered HALT again
+  on the return. Cause: the prefix's E word sets the EU's `pist_v` (the prefixes' start, F4q), and HALT's routine
+  has no E word to clear it, so intr's `ist` read `sist` (the first prefix's offset) instead of the loader's
+  `ins_ip` (the offset behind HALT, loaded on the halt word since WO50). The other 8 windows left through B's
+  release E, which clears it. **Built (v35_eu):** a halt word clears `pist_v` (`else if (word.halt)` beside the
+  E word's load): a HALT that has been entered is a completed instruction whatever prefix stood in front. A
+  string's take point has no halt word, so the F4q re-entry at the first prefix is unchanged (pfxtake). STOP's
+  words are halt words too, but STOP is left only through its release's E (the take at the next instruction's
+  start), so nothing there reads the bit. A DMA transfer or macro service out of a prefixed HALT (dm_h / ms:
+  MSPC, ist - 1) now refetches HALT's own offset; before it refetched the prefix's offset less one (not measured).
+- **haltsweep's prefix set (simulation only):** `f5_hs_pf{ds1,ps,ss,ds0,rep,repne,lock}{n1,n0,i1}` (each prefix in
+  front of HALT; NMI with IE 1, NMI with IE 0, INTP0 with IE 1; the edge swept over 18 clocks in 0.75-clock steps
+  from inside HALT) and `f5_hs_pstop0` / `pstop1` (STOP alone and behind each prefix, NMI). intr.py's logging
+  handler records every take; `haltsweep check` requires one take of the source a test, its pushed PC HALT + 1
+  (INTP0 also HALT + 2: taken behind the NOP B's release ran) or STOP + 2, and no timeout (a HALT entered again
+  stands for good: the runs are bounded). On f7e9b8e the four segment prefixes and BUSLOCK fail the NMI programs
+  (the prefix's offset, then HALT for good); REP / REPNE, INTP0 and STOP pass; now all pass.
+- **OUT 80h,AW ; HALT (int-rows4 section 5, f5_lg_a10 `out`: silicon's I/O write on HALT's first clock, the core's
+  a clock later, all 16 windows).** A fetch starts on OUT's E clock (X + 2); the post-E word (the dispatch) waits
+  on X + 3 for it (rule 4a / 7) and posts on the fetch's last clock; rule 11's hold (`rq_hd`, HALT's opcode
+  released) then kept the request off the next clock, so the I/O write came a clock behind the bus going free.
+  Rule 11's specification (validation/v35s/qprobe/model.py HALT_HOLD) holds the cycle's due clock (the request word
+  X + 4) by one, and a cycle due while the bus is busy starts when it frees; the core's post word reaches that due
+  clock only when it ran without waiting. **Built (v35_eu):** `rq_hd` (and the port level's next value) only for a
+  post whose word did not wait (`ex_w`: the last clock's word executed). A post word that waited runs on the
+  cycle's last clock or later, behind the held due clock; the corpus's END (OUT DW,AW ; HALT, G fresh) keeps the
+  held clock. Not an OUT or HALT case of its own: the same register reads every post.
+- **Result:** f5_lg_a10's `out` I/O writes on silicon's clock in all 16 windows; the corpus unchanged (30,385,
+  every run's rows as before); build/overseer/wo53/NOTES.md has every gate line.
+
+## Work order 54: save state, part 1 (the park and the resume)
+
+The design is build/overseer/ss-design/DESIGN-SS.md (the study; the user's rulings of 2026-11-27 on it).
+Function only: silicon has no save state. With `ss_req` low no landed microword's timing changes.
+
+- **Ports (v35_top).** `ss_req` in (hold high to park, low resumes), `ss_parked` out. The harness drives
+  `ss_req` only in simulation (`+v35_ss_at=T`, `+v35_ss_hold=K`, `+v35_ss_every=P`, `+v35_ss_n=N`; each
+  park prints `v35 ss: park ...` and `v35 ss: resume ...`); outside simulation and in the function bench
+  it is tied low.
+- **The offer (v35_intc).** `pk` (pk0): `ss_req` registered at ce_a and held until the freeze, cleared by
+  `frz`; `pk1` a clock later. The park is the top-priority take: `igo` and both legs of `sgo` gain `pk1`
+  (so a dispatch with no-boundary clear, a string's TKI word and HALT's take test all take it); every
+  other take strobe gets `&& !pk1`; the dispatch's own bookkeeping (the arms, `dm_rs`, `dm_smp`, the
+  clears of `ms_hlt` / `rs_hlt`) is skipped only when the park is actually taken (`pk_x = pk1 &&
+  (x_disp && !nb_r || x_tki)`; the note's `!pk1` would also have skipped it at a no-boundary dispatch
+  that runs its instruction); `rs_hlt <= ms_hlt` at the park's take. STOP's INTP sampler hold, called
+  `frz` before, is `stz`. A request in STOP waits for STOP's end (STOP's words are unchanged).
+  A park at a string's take point drops the single step's arm (`brk_arm`): the resume restarts the
+  string at its first prefix, whose dispatch is no step boundary (one trap a string, after its last
+  element); that dispatch loads the arm again from BRK (found by intr.py f5_si_step parked at the
+  take points: the step was taken at the prefix's dispatch; not in the design note).
+- **The entry (v35_useq).** The dispatch's taken target is `pk_w ? UROM_SS : UROM_INT` (`pk_w`, pk
+  loaded with the word: the controller's pk1); a TKI word's target is formed in tick B as `pk ? UROM_SS /
+  UROM_SSK : L40_TKI0 / L40_TKI1`. `x_park`: the park word executes (`pa_q`, a flop beside the word from
+  `v35_l40_ypark` of the Y address).
+- **The microcode (urom/zz_ss.uasm, 14 words after every landed word).** `ss_k` (a compare's take
+  point: the overrun's datum first), `ss_in` (SUSP; tmpc <- PC ist; SIGMA <- MSPC; tmpa <- the restart
+  PC; the on-chip read of IDB at IDB:FFF; F; a `bi` word; a word with no act; the park word), `ss_x`
+  (stands while frozen; tmpb, tmpc, the address and write datum registers <- tmpa; SIGMA <- tmpa; jmp
+  sg_c: the segment flops from the bank's slots, FLUSH to PS:SIGMA, E). uasm: the `park` mark (SUSP with
+  IST and no other Y field, no PC source; every other IST word must move the PC through Y), UROM_SS /
+  UROM_SSK, `v35_l40_ypark`; the routine is kept out of the sharing whole (`SHARE_PINNED_WHOLE`) and its
+  table entries are placed after the landed ones, so the landed ROM image, tables and every landed
+  word's L40 code are unchanged (the files only grow).
+- **The freeze (v35_ss, new).** `frz` loads at the ce_a that ends the park word and clears when
+  `ss_req` (registered) is low; `ss_parked` is `frz`. v35_top: `state_start` / `state_mid` and the X1
+  count's enable take `!frz` (so ce_a, ce_b, ce_e, ce_mid all stop; `+v35_ceb` / ticks=2's `ceb_age` and
+  ce_b likewise). `+v35_chk` asserts the bus at rest at every freeze (DESIGN-SS 3.3's expression).
+- **Checked, the note's open items:** (a) the exit's E clears the prefix state: v35_eu's E-word block
+  loads `pist_v <= pfx || ea == REP` (0 for sg_c's plain E) and clears `pfx_v` on an E whose format is no
+  segment prefix (a string's is not; at a dispatch park `pfx_v` is already 0: no boundary follows a
+  prefix), or on the word after it with RAMEN 0 (`pfx_c`). (b) the ROM address: see build/overseer/wo54.
+- **Accepted limits** (the user's rulings): no park while POLL waits with P14 high, under bus hold, with
+  READY low, in STOP; a REP string with 4+ prefixes parked mid-string loses the leading prefixes. A
+  request standing at the resume's real dispatch is taken there again before the instruction runs (a
+  host re-requesting within ~25 clocks of the resume makes no progress).
+
+## Work order 54, part 2: the state port's read side, the inventory check
+
+- **Ports (v35_top).** `ss_addr[9:0]`, `ss_rd`, `ss_dout[15:0]`, `ss_valid`; `ss_din[15:0]` and `ss_we` are taken
+  (registered in v35_ss) and **do nothing yet**: the write path (load legs, PSW and PC in place) is a later
+  work order. Tied low where unused (the harness outside simulation, the function bench).
+- **The map (v35_ss_map.tsv, version 1).** 300 words: 000h the format 5301h; 001h PSW; 002h tmpa (the restart
+  PC); 003h {gph, PCK, the X1 count} with the bus hold bits and HLDRQ's two stages; 010h-019h the interrupt
+  controller (146 bits); 020h-024h the SFR block's own registers (PRC RFM WTC IDB, the CLKOUT gate, SBF, the TOUT
+  copy, the pin vector); 028h-02Dh the timer; 030h-031h the time base; 032h-038h / 03Ah-040h the serial
+  channels; 042h-044h DMA; 080h-0FFh the register RAM ({bank, slot[4:1]}); 100h-17Fh the SFR byte store raw
+  ({st[2k + 1], st[2k]}). Two rows on the same bits name two copies of one value (v35_bus.gph = v35_timer.gph,
+  v35_tbc.c[6:0] = v35_timer.t128). Unlisted indexes read 0.
+- **The pipe.** v35_ss registers the index (`ss_a`, stage 1); each module holding saved state registers its
+  select from it (stage 2) and its word (`ss_q`, stage 3, 0 for any other index): v35_eu, v35_bus, v35_intc,
+  v35_sfr (its own words and the byte store) and inside it v35_timer, v35_tbc, v35_serial (x2, `SS_BASE`),
+  v35_dma, whose words v35_sfr ORs into its `ss_q`; the register RAM through port C (`rc_d`: while frozen read
+  every fabric clock at `ss_a[6:0]`, stage 2; v35_ss registers it, stage 3); v35_ss ORs all into `ss_dout`
+  (stage 4); `ss_valid` is `ss_rd && frz` four fabric clocks later. No core logic reads any of it; with ss_req
+  low the only changed term on a core path is port C's read enable and address (`ce_b || frz`, `frz ? ss_a :
+  oc_ra`).
+- **The inventory check** (validation/v35s/chains/test_v35_ss.py, ss_inventory.py beside it, the class file
+  v35_ss_class.tsv): every state element classed (a new register fails the test until it has a row), the
+  elaboration and the textual scan agree, the map covers every SAVED element whole and names nothing else.
+- **Simulation.** `+v35_ss_rd=R` (the harness): at each park every index is read R times, one a clock, the
+  words and every register the map names printed; validation/v35s/sstate.py compares them (each word against
+  the map's fields of the registers; the copies against each other; the passes against each other).
+
+## Work order 55: save state, the write path, restore, the proofs, timing recovery
+
+Function only: silicon has no save state. With `ss_req` low no landed word or register moves.
+
+- **The shift path (v35_ss `ss_sh`).** The saved registers outside the two arrays (555 bits: the PSW and
+  tmpa in v35_eu; the grid phase and hold bits in v35_bus; v35_intc's 124; v35_sfr's own PRC / RFM / WTC /
+  IDB / SBF / CLKOUT / TOUT copy / HLDRQ's two stages; the timer, the time base,
+  the two serial channels, DMA; v35_top's {PCK, X1 count}) form one shift path: on a fabric clock with
+  `ss_sh` (only while frozen) each takes its neighbour's value, a load leg behind its own enable (`else if
+  (ss_sh)`): no ce_a, ce_b or raw-clock term runs while frozen, and no load leg sits on the grant, the ROM
+  address or the delivery chain. v35_ss passes each segment's output to the next segment's input (eu, bus,
+  intc, sfr, top) and back. It is a register to the next through one select: no combinational chain.
+- **Park / parked / resume.** At the freeze the path is rotated once whole (555 fabric clocks, tail fed
+  back): v35_ss packs the bits 16 a word into a shadow block RAM (words 001h-023h); then `ss_parked` rises.
+  While parked the port reads and writes at random, a word a clock, `ss_valid` four clocks behind `ss_rd`:
+  the shadow RAM, the register RAM through port C (read as in work order 54; written through the on-chip
+  side of its one write port, every copy, the EU's side untouched) and the SFR byte store's 44 live bytes
+  (100h-115h, written through the store's own byte nets `ss_dl` / `ss_dh` with no store strobe: no side
+  effect) and the port pins' keeper bits (116h-117h). The pin register holds while the path moves (no
+  output pin moves while parking or resuming: TxD, SCK, RSCK, TOUT, CLKOUT and /HLDAK reach the pins only
+  through it); the port bytes' pin copies (`op*`) are re-derived from the byte store on each shift clock. `ss_req` low: the path is shifted once whole with the shadow RAM's words fed in (as read, or as
+  the host wrote them), then `frz` drops; the first enable is the ce_b that was due. Writes outside the
+  parked state are ignored; 000h (5302h) is read-only; unlisted indexes read 0.
+- **The map, version 2 (v35_ss_map.tsv, written by validation/v35s/ss_map.py).** 000h format 5302h; 001h-023h
+  the path from its tail (word 001h bit 15 = pck[1]); 080h-0FFh the register RAM; 100h-115h the byte store's
+  live bytes (v35_sfr SS_STO / SS_STM); 116h-117h the pins' keeper bits. '-' rows name the bits of SAVED registers not in the state
+  (constant, or read by no logic: the bytes whose function register lives elsewhere, the IC registers'
+  IF copies, the pins always driven or constant). The unittest checks the file against the generator, the
+  path's length against v35_ss's SS_LEN, the byte list against v35_sfr's.
+- **Classes.** New class PORT (the state port's own machinery). STOP's st_c / st_rel / stp / st_nm and
+  CLKOUT's ck_sc / ck_off are IDLE 0 (no park in STOP). IDLE rows carry their value (`=V`, or `=P`: one value
+  at every park); the harness checks each at every park (`v35 chk`).
+- **The host's restore sequence.** Hold the core in reset; raise `ss_req`; release reset; wait for
+  `ss_parked` (the park at the first instruction's dispatch: 27 CPU clocks after the reset exit, then the
+  555-clock rotation); write the words (001h-023h, 080h-0FFh, 100h-117h); restore external memory (no bus
+  cycle runs while parked); present the input pins of the save; drop `ss_req`. The core resumes 557 fabric
+  clocks later. A save is: raise `ss_req`, wait `ss_parked`, read the words (and memory), drop `ss_req`.
+- **Simulation (fpga/v35s/v35s_harness.sv).** `+v35_ss_save=F` / `+v35_ss_load=F` (the state file: words,
+  the lane's memory, the harness's environment), `+v35_ss_wb` / `+v35_ss_scr=S` (the write-back reference
+  and the scramble), the generated tasks (validation/v35s/ss_gen.py). Proofs: validation/v35s/ss_proofs.py
+  (sstate roundtrip / scramble / progrt).
+- **What the scramble proof changed.** Per element (559 elements and bit fields, eight runs each) only
+  v35_eu's `p_q` (the standing word's POST flop) changed a run: P2 reads its own flop on the first ce_a
+  after the resume. `p_q` and `k_q` are IDLE 0 now (they were DERIVED). Every other DERIVED register
+  proved dead or re-derived; the `+v35_chk` consistency checks of v35_loader, v35_eu, v35_queue, v35_bus,
+  v35_useq and v35_top stand down while frozen (no ce_a for 64 fabric clocks out of reset) and for 24 CPU
+  clocks after the resume (to the exit's FLUSH), simulation only (`chk_age`, `chk_rs`).
+- **The harness's read-back.** After a load (+v35_ss_load) or a write-back (+v35_ss_wb / +v35_ss_scr) the
+  harness reads every index again and prints `v35 chk` for a word that differs from the one written (it
+  found two faults in the byte store's write side, fixed: an alias of 120h-13Fh onto 100h-11Fh and the live
+  bits outside the store's write mask). In a run that loads no state it also prints `v35 chk` when an output
+  pin moves while frozen (the program sets' round trip found the pin keepers rotating with the path and the
+  pin recorder's queue overflowing in f4_dma: hence the held pin register above).

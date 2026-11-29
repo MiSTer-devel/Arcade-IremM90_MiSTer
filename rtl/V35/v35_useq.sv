@@ -18,7 +18,7 @@
 //   slot  the word posts a request while the EU's one request is still outstanding
 //   (hold: E while an on-chip store was outstanding with RAMEN = 1; (WO31) gone: the store
 //         lands in its cycle's first clock, before the next instruction's words read it)
-//   halt  halted
+//   halt  halted ((WO50) gone: HALT's wait is the routine's two-word loop, `halted` the word's halt bit)
 // (step D) Nothing else: the rule-only stalls (the bus wait, the unit hold, the write-back
 // waits, the take sync, the dispatch law, SUSP's and the decide's fetch wait, the refill wait)
 // are removed with the facts only they read (README "Step D").
@@ -72,7 +72,7 @@
 // ce_b registers; tick B: the next-address mux (eight sources by the word's seq field and the
 // registered ex) into the ROM's read address. The ROM output is a register.
 //
-// Registered state (widths): upc 10, the ROM word 86 (96), retr 10, cnt 9, halted 1; the ce_b
+// Registered state (widths): upc 10, the ROM word 86 (96), retr 10, cnt 9 ((WO50) halted is no register: the word's halt bit), sq 1 ((WO52) was hl_q), wk_b 1; the ce_b
 // copies ex_b 1, d1_b 10, (MX1) dc_b 1, dr_b 10 ((qprobe round 17) d2_b removed with DISPM).
 // Quartus 17.1 reads one import in a module header, so the imports sit in $unit scope
 // verilator lint_off IMPORTSTAR
@@ -81,9 +81,9 @@ import v35_pkg::*;
 // verilator lint_on IMPORTSTAR
 module v35_useq
 #(
-    parameter string UROM_DIR = "fpga/v35s/core/v35/"
+    parameter string UROM_DIR = "rtl/v35/"
 ) (
-    input  wire        clock,
+    input  wire        clk,
     input  wire        reset_n,
     input  wire        ce_a,
     input  wire        ce_b,
@@ -115,6 +115,9 @@ module v35_useq
                                         //   AND-OR of registers): the DISP word goes to UROM_INT, not dent
     input  wire        sgo,             // (F5e) an interrupt is taken at a string's take point (a TKI
                                         //   word; v35_intc: an AND-OR of registers): the word's target
+    input  wire        pk,              // (WO54) the save-state request as the controller holds it
+                                        //   (v35_intc's register `pk0`): the dispatch's and the TKI
+                                        //   word's target is the park's (UROM_SS / UROM_SSK) while it stands
     input  wire        ramen,           // (WO46) PRC bit 6 (v35_sfr's register): the internal RAM
                                         //   enabled; RAMEN 0 marks the early end (below)
     // (MX5c) tick B: the next values of the stall's inputs (the D nets of their ce_a registers,
@@ -159,8 +162,10 @@ module v35_useq
     output wire        x_stop,          // ... and it executes
     output wire        x_ivec,          // the take's IVEC word executes (the controller's acknowledge)
     output wire        x_fint,          // FINT executes
+    output wire        x_park,          // (WO54) the save-state park word executes (tick A: v35_ss's frz
+                                        //   loads at this ce_a)
     output wire        q_susp,          // (MX2) prefetching suspended (the queue's susp: SUSP)
-    output reg         halted
+    output wire        halted
 );
     // (work order 27) the ROM is the 40-bit word L40 (docs/v35s-urom-w40-layout.md; uasm.py's
     // L40 section, v35_l40.svh): one ROM of 2,048 x 40 (v35_l40_rom.hex), read at ce_b with the
@@ -226,7 +231,13 @@ module v35_useq
             endcase
         end
     end
-    wire [UADDR_W-1:0] e_tgt = s5 == L40_SQ_TKI0 ? L40_TKI0 : s5 == L40_SQ_TKI1 ? L40_TKI1
+    // (WO54) with the save-state request standing (`pk`, a register loaded at ce_a: the same value
+    // through tick B) a take point's target is the park's, TKI0's (rep_brk) ss_in, TKI1's (si_cmp:
+    // the overrun's datum outstanding) ss_k; registered with the word, as `pk_w` beside it, so the
+    // target and the controller's `sgo` (its pk1, loaded from the same pk at the same edge) agree on
+    // every clock, a stalled TKI word's reread included
+    wire [UADDR_W-1:0] e_tgt = s5 == L40_SQ_TKI0 ? (pk ? UROM_SS : L40_TKI0)
+                             : s5 == L40_SQ_TKI1 ? (pk ? UROM_SSK : L40_TKI1)
                              : tf ? {{(UADDR_W - L40_B_W){1'b0}}, rbb} : '0;
     // the next word as tick B has it (`word_nx`): the early fields raw from the ROM's read data
     // (RA / RB too: a word that names no register reads selector 28..31, which v35_eu's rsel_g
@@ -251,13 +262,24 @@ module v35_useq
     // meaning: wk_bn below excludes bi)
     reg [8:0]  cnt = 9'd0;                  // the loop counter (declared here: the early end reads it)
     wire        ee_v = kk[4] && !kk[5] && kk[2:1] != 2'd3 && !e_post        // (WO47) vk on a post: p1
+                       && !kk[0]                                         // (WO48) vk with flush: er
                        && (s5 == L40_SQ_NEXT || s5 == L40_SQ_JMP || s5 == L40_SQ_CALL || s5 == L40_SQ_RET
                            || (s5 == L40_SQ_LOOP && cnt == 9'd1));
     wire        ee_b = kk[6] && kk[5] && !kk[8];
     // ((WO47, round 4) work order 46's mode branch, a JC on DN with vk entering REP STM's and REP
     // MOVBK's RAMEN 0 bodies, is withdrawn with those bodies: the two routines run one body in both
     // modes, user ruling 2026-11-24)
-    wire        ee_nx = (ee_v || ee_b) && !ramen;
+    // (WO48, README "WO48") the early end with the release a word ahead (`er`): the vk bit with the flush
+    // bit on a plain word (no F, no bus wait, no post; never a FLUSH word in either mode). With RAMEN 0 the
+    // word releases the next opcode (ro), the word executed after it is the E word (no release of its own:
+    // e2) and the word after that the dispatch (ee_q / ed_q as the early end's); with RAMEN 1 a word with no
+    // act. uasm checks the code on the packed image and the word after it (_finish)
+    wire        er_c = kk[4] && kk[0] && !kk[7] && !kk[5] && kk[2:1] != 2'd3 && !e_post;
+    wire        er_nx = er_c && !ramen;
+    reg         er_q = 1'b0;                // the word now is an `er` word (RAMEN 0)
+    reg         e2_q = 1'b0;                // the word now is the E word behind it
+    wire        e2_nx = (er_q && ex) || (e2_q && !ex);     // the word read now follows it (or is it still, stalled)
+    wire        ee_nx = ((ee_v || ee_b) && !ramen) || e2_nx;
     // (WO47, README "WO47") three more free codes of the K field, each read with RAMEN:
     //   `fa`, the access wait: f with the flush bit (a FLUSH word never waits, uasm). With RAMEN 1 an
     //     F word (it waits for its request's cycle as F does) that takes nothing: `w_fa` tells the EU
@@ -274,7 +296,7 @@ module v35_useq
     wire        e_post_m = e_post && !e_pm;
     reg         pm_q = 1'b0;                // the word now is a mode post masked in this mode
     reg         fa_q = 1'b0;                // the word now carries the access wait's code
-    always_ff @(posedge clock)
+    always_ff @(posedge clk)
         if (!reset_n || ce_a) begin
             pm_q <= e_pm;
             fa_q <= fa_c;
@@ -283,13 +305,17 @@ module v35_useq
     reg         ee_q = 1'b0;                // the word now is an early-end word (RAMEN 0)
     reg         ed_q = 1'b0;                // the word now is its dispatch word
     wire        ed_nx = (ee_q && ex) || (ed_q && !ex);     // the word read now follows it (or is it still, stalled): the dispatch
-    always_ff @(posedge clock) begin
+    always_ff @(posedge clk) begin
         if (!reset_n) begin
             ee_q <= 1'b0;
             ed_q <= 1'b0;
+            er_q <= 1'b0;
+            e2_q <= 1'b0;
         end else if (ce_a) begin
             ee_q <= ee_nx;
             ed_q <= ed_nx;
+            er_q <= er_nx;
+            e2_q <= e2_nx;
         end
     end
     v35_uword_t wnx;
@@ -298,11 +324,13 @@ module v35_useq
         {wnx.e, wnx.f, wnx.nb, wnx.bi, wnx.vk, wnx.ro} = kk[8:3];
         if (ee_nx) begin
             wnx.e = 1'b1;
-            wnx.ro = 1'b1;
+            wnx.ro = !e2_nx;                // (WO48) behind an `er` word the release is done
             wnx.nb = 1'b0;
         end
+        if (er_nx)
+            wnx.ro = 1'b1;                  // (WO48) `er`: the next opcode released a word ahead
         wnx.rl = v35_rl_e'(kk[2:1]);
-        wnx.flush = kk[0] && !kk[7] && !e_post;    // (WO47) not fa's, not p0's
+        wnx.flush = kk[0] && !kk[7] && !e_post && !er_c;    // (WO47) not fa's, not p0's; (WO48) not er's
         if (fa_c && !ramen)
             wnx.f = 1'b0;                   // (WO47) the access wait with RAMEN 0: a plain word
         wnx.pop = v35_pop_e'(rpp);
@@ -357,6 +385,10 @@ module v35_useq
     // FINT (x_ivec, x_fint). (KW for k_cur and POST for the EU's post are the EU's flops of
     // word_nx; `pd.post` here)
     reg        su_q = 1'b0, iv_q = 1'b0, fi_q = 1'b0;
+    // (WO54) the park word (v35_l40_ypark: the Y entry SUSP with IST alone, uasm's `park`) and the
+    // save-state request as the word was loaded (`pk_w`: the controller's pk1 on every clock): the
+    // dispatch's taken target, UROM_SS in place of UROM_INT
+    reg        pa_q = 1'b0, pk_w = 1'b0;
     always_comb begin
         word = qe;
         {word.alu, word.ax, word.ay, word.wf, word.cnt} = xq;
@@ -390,7 +422,9 @@ module v35_useq
     assign w_erep = pd.erep;
 
     reg [UADDR_W-1:0] retr = '0;
-    initial halted = 1'b0;
+    // (WO50, the HALT loop) HALT's and STOP's wait is the routine's own two-word loop (urom/core.uasm halt,
+    // xfer_stop.uasm stop): `halted` is the halt bit of the word standing, no stall state
+    assign halted = word.halt;
 
     // ------------------------------------------------------------ tick A: the stalls
     // (MX5c) The stall outcome is a register. Every stall term reads ce_a registers only (the
@@ -433,7 +467,7 @@ module v35_useq
     reg        sp = 1'b0;
     v35_sin_t  si_now;
     always_comb begin
-        si_now.halted = halted;
+        si_now.halted = 1'b0;     // (WO50) no halted stall: the wait is the routine's loop
         si_now.f = word.f;
         si_now.post = pd.post;
         si_now.q_stall = q_stall;
@@ -471,14 +505,27 @@ module v35_useq
     assign x_nbi = ex && word.e && word.seg == SG_NBI;
     assign x_flush = ex && word.flush;
     assign w_stop = word.halt && word.cnt == CN_STOP;
-    assign x_stop = ex_b && w_stop;
+    assign x_stop = ex_b && w_stop && !wk_b;     // (WO50) STOP's mark does not set the stop state again under its own release
     assign x_ivec = ex_b && iv_q;       // (work order 27) word.alu == AL_IVEC, a flop
     assign x_fint = ex_b && fi_q;       // ... AL_FINT
+    assign x_park = ex && pa_q;         // (WO54) the park word executes (tick A, as x_flush)
     // (MX2) SUSP suspends prefetching (the queue's request line held low from the clock the word
     // is reached until the FLUSH: `sp` once it has executed)
     // (consol) and halted: no prefetch while the sequencer is halted (the loader's fstop read
     // the halted state before; the queue's line is low for either)
-    assign q_susp = (sp && !word.flush) || su_q || halted;     // (the FLUSH word issues the target's fetch; su_q: word.susp, a flop)
+    // (WO50, the HALT loop; WO52) HALT does not stop the prefetcher (ROWS-INT2 section 4: silicon fetches
+    // inside HALT until the queue is full, behind a flush four fetches at F, F+3, F+6, F+9 with no request
+    // present, and a fetch displaced by HLDRQ is made after the hold). Only STOP suspends the queue: `sq`, the
+    // last clock's word was a halt word of STOP's loop, from its mark word (`w_stop`, STOP's first halt word)
+    // on, so `halted && sq` is WO50's `halted && hl_q` clock for clock in STOP (f4_stop: no bus cycle)
+    reg        sq = 1'b0;
+    always_ff @(posedge clk) begin
+        if (!reset_n)
+            sq <= 1'b0;
+        else if (ce_a)
+            sq <= word.halt && (w_stop || sq);
+    end
+    assign q_susp = (sp && !word.flush) || su_q || (halted && sq);     // (the FLUSH word issues the target's fetch; su_q: word.susp, a flop)
     // (MX2) the suspension stands from the SUSP word's execution to the FLUSH (or an E)
     wire       sp_n = (ex && (word.flush || word.e)) ? 1'b0 : (ex && su_q) ? 1'b1 : sp;
 
@@ -487,18 +534,20 @@ module v35_useq
     reg        dc_b = 1'b0;
     reg        ig_b = 1'b0;                 // (F3) igo, for tick B's DISP target
     reg        sg_b = 1'b0;                 // (F5e) sgo, for tick B's TKI target
+    reg        wk_b = 1'b0;                 // (WO50, the HALT loop) wake, for tick B's condition
     reg        ecr_b = 1'b0, ecc_b = 1'b0;      // (MX3c) the EAC word's mode facts
     reg [UADDR_W-1:0] ech_b = '0;
     reg        sp_b = 1'b0;
     reg [2:0]  len_b = 3'd0;
     reg [7:0]  il_b = 8'd0;
     reg        w_b = 1'b0;
-    always_ff @(posedge clock) begin
+    always_ff @(posedge clk) begin
         if (ce_b) begin
             ex_b <= ex;
             d1_b <= dent;
             ig_b <= igo;
             sg_b <= sgo;
+            wk_b <= wake;
             dc_b <= dcall;
             ecr_b <= ec_reg;
             ecc_b <= ec_call;
@@ -538,7 +587,12 @@ module v35_useq
     // bus unit's wait against a back-to-back fetch at four or fewer held (`kbp`)
     wire        wk_bp = word_nx.bi && !word_nx.vk && !word_nx.flush && word_nx.rl != RL_X
                         && (word_nx.rl != RL_0 || word_nx.ro);
-    assign wk_nx.disp = pd_nx.disp || wk_bp;
+    // (WO50; dpop-design) a bus-idle word that pops a queue byte and releases nothing (bi, a pop, rl 0, no ro; no vk,
+    // not a FLUSH or an E word) presents the kind's free code dispatch with bi and alt: the bus unit's `kpp` (B's wait
+    // but on a fetch's last clock with the request line down). OPEN: measured, not explained (v35_bus kpp)
+    wire        wk_pp = word_nx.bi && !word_nx.vk && !word_nx.flush && !word_nx.e && word_nx.rl == RL_0
+                        && !word_nx.ro && word_nx.pop != PP_NONE && word_nx.pop != PP_RD;
+    assign wk_nx.disp = pd_nx.disp || wk_bp || wk_pp;
     // (qprobe round 23, spec 18 A2) the strict word (bi vk rl == RL_2) presents C's code with
     // the flush bit: the kind's free code flush with alt (a FLUSH word never carries vk), so
     // the bus unit tells it from the commit word C, which passes on the third-last clock of the
@@ -550,8 +604,13 @@ module v35_useq
     // word never carries vk), so the bus unit can keep the fetch chained behind a write's fetch
     // from starting on the clock this word executes
     wire        wk_bn = word_nx.nb && !word_nx.e && !word_nx.bi;     // (WO46) nb with bi: the early end's mark
-    assign wk_nx.flush = word_nx.flush || wk_st || wk_bn;
-    assign wk_nx.rlx = word_nx.rl == RL_X;
+    // (WO48, README "WO48") a word that releases operand bytes (rl 1 / 2) and is not a bus-idle word presents
+    // the kind's free code rl=x with flush (no bi; alt keeps wk_bn's mark): the bus unit's release-word wait
+    // (it waits while the EU's memory write has a clock left after the next). No word has rl=x with a FLUSH
+    // (uasm checks it on the image), and no FLUSH word releases without bi (likewise)
+    wire        wk_rl = (word_nx.rl == RL_1 || word_nx.rl == RL_2) && !word_nx.bi;
+    assign wk_nx.flush = word_nx.flush || wk_st || wk_bn || wk_rl;
+    assign wk_nx.rlx = word_nx.rl == RL_X || wk_rl;
     // (qprobe round 21, spec 10 A1 / Q42's second half, C_NOCH) the commit word that releases a
     // byte (bi with vk and rl == RL_1: `P C`) presents the kind's free code, alt alone (bi
     // low): the bus unit's C wait without the fetch chained behind a write's fetch. alt is the
@@ -560,10 +619,10 @@ module v35_useq
     // the flush bit (below)
     wire        wk_cr = word_nx.bi && word_nx.vk && word_nx.rl == RL_1;
     assign wk_nx.bi = word_nx.bi && !wk_cr;
-    assign wk_nx.alt = (word_nx.vk && (word_nx.bi || word_nx.rl == RL_X)) || wk_bn;     // (qprobe round 10) the wait's second kind (C, V); (r24) wk_bn's code
+    assign wk_nx.alt = (word_nx.vk && (word_nx.bi || word_nx.rl == RL_X)) || wk_bn || wk_pp;     // (qprobe round 10) the wait's second kind (C, V); (r24) wk_bn's code
     v35_sin_t  si_nx;
     always_comb begin
-        si_nx.halted = (halted || (ex_b && word.halt)) && !wake;     // (F3) the release
+        si_nx.halted = 1'b0;     // (WO50) no halted stall: the wait is the routine's loop
         si_nx.f = word_nx.f;
         si_nx.post = pd_nx.post;
         si_nx.q_stall = q_stall_nx;
@@ -572,7 +631,7 @@ module v35_useq
         si_nx.disp = pd_nx.disp;
         si_nx.ph = ph_nx;
     end
-    always_ff @(posedge clock) begin
+    always_ff @(posedge clk) begin
         if (!reset_n) begin
             st_r <= stall_f(si_now);
             ph <= 1'b0;
@@ -585,15 +644,18 @@ module v35_useq
     // ------------------------------------------------------------ tick B: the next address
     logic cond_v;
     always_comb begin
+        // (WO50, the HALT loop) on a halt word two condition codes are read as the loop's two tests: DN the
+        // release (the controller's wake), SGN the take (sgo); no new condition code. The select sits on those
+        // two arms (not in front of the whole case: the flags' arms keep their depth into the ROM's address)
         case (word.cond)
             CD_CNTZ: cond_v = cnt == 9'd0;
-            CD_SGN: cond_v = c_sgn;
+            CD_SGN: cond_v = word.halt ? sg_b : c_sgn;     // (WO50) a halt word: the take
             CD_DTRAP: cond_v = c_dtrap;
             CD_WORD: cond_v = w_b;
             CD_XC: cond_v = c_xc;
             CD_SNZ: cond_v = c_snz;
             CD_SGD: cond_v = c_f1;
-            CD_DN: cond_v = c_dn;
+            CD_DN: cond_v = word.halt ? wk_b : c_dn;       // (WO50) a halt word: the release
             default: cond_v = 1'b0;
         endcase
     end
@@ -610,7 +672,7 @@ module v35_useq
                 SQ_CALL: upc_n = word.tgt;
                 SQ_RET: upc_n = retr;
                 SQ_LOOP: upc_n = cnt != 9'd1 ? word.tgt : inc;
-                SQ_DISP: upc_n = ig_b ? UROM_INT : d1_b;     // (F3) the interrupt take
+                SQ_DISP: upc_n = ig_b ? (pk_w ? UROM_SS : UROM_INT) : d1_b;     // (F3) the interrupt take; (WO54) the park
                 SQ_TKI: upc_n = sg_b ? word.tgt : inc;          // (F5e) a string's take point
                 // (MX3c) EAC: the register path, the EA head (called), or the next word
                 SQ_EAC: upc_n = ecr_b ? word.tgt : ecc_b ? ech_b : inc;
@@ -644,15 +706,15 @@ module v35_useq
     // at ce_a. The candidate (`nx_a`) is formed from the word and registers; ex selects last.
     logic cond_a;
     always_comb begin
-        case (word.cond)
+        case (word.cond)      // (WO50) a halt word's DN / SGN: the loop's two tests, as tick B's
             CD_CNTZ: cond_a = cnt == 9'd0;
-            CD_SGN: cond_a = c_sgn;
+            CD_SGN: cond_a = word.halt ? sgo : c_sgn;
             CD_DTRAP: cond_a = c_dtrap;
             CD_WORD: cond_a = fmt_w;
             CD_XC: cond_a = c_xc;
             CD_SNZ: cond_a = c_snz;
             CD_SGD: cond_a = c_f1;
-            CD_DN: cond_a = c_dn;
+            CD_DN: cond_a = word.halt ? wake : c_dn;
             default: cond_a = 1'b0;
         endcase
     end
@@ -667,7 +729,7 @@ module v35_useq
             SQ_CALL: nx_a = word.tgt;
             SQ_RET: nx_a = retr;
             SQ_LOOP: nx_a = cnt != 9'd1 ? word.tgt : inc;
-            SQ_DISP: nx_a = igo ? UROM_INT : dent;      // (F3) the interrupt take
+            SQ_DISP: nx_a = igo ? (pk_w ? UROM_SS : UROM_INT) : dent;      // (F3) the interrupt take; (WO54) the park
             SQ_TKI: nx_a = sgo ? word.tgt : inc;        // (F5e) a string's take point
             SQ_EAC: nx_a = ec_reg ? word.tgt : ec_call ? ec_head : inc;
             default: nx_a = inc;
@@ -712,17 +774,19 @@ module v35_useq
     // ((work order 26) the high part's copy of `lt` and of the last stage, `lt_h` / `rah`, went
     // with the high part)
     wire [UADDR_W-1:0] ec0 = ec_call ? ec_head : inc;
-    (* syn_keep = "true" *) wire [UADDR_W-1:0] a1 = s_ec ? word.tgt : s_ds ? UROM_INT
+    // (WO54) the dispatch's taken target: UROM_SS with the save-state request (`pk_w`, a register
+    // beside the word), else UROM_INT; igo still selects last (lt_l)
+    (* syn_keep = "true" *) wire [UADDR_W-1:0] a1 = s_ec ? word.tgt : s_ds ? (pk_w ? UROM_SS : UROM_INT)
                                                    : (s_tk || s_jc) ? word.tgt : s_jn ? inc : ra_e;
     (* syn_keep = "true" *) wire [UADDR_W-1:0] a0 = s_ec ? ec0 : s_ds ? dent
                                                    : (s_tk || s_jc) ? inc : s_jn ? word.tgt : ra_e;
     (* syn_keep = "true" *) wire lt_l = s_tk ? sgo : s_ds ? igo : s_ec ? ec_reg : cond_a;
     (* syn_keep = "true" *) wire [UADDR_W-1:0] raddr = lt_l ? a1 : a0;
-    always_ff @(posedge clock) begin
+    always_ff @(posedge clk) begin
         if (!reset_n || ce_b)
             rd <= rom[raddr[10:0]];
     end
-    always_ff @(posedge clock) begin
+    always_ff @(posedge clk) begin
         if (!reset_n || ce_a) begin
             qe <= wnx;
             if (esc) begin
@@ -734,16 +798,17 @@ module v35_useq
             su_q <= v35_l40_ysusp(ya);
             iv_q <= v35_l40_xivec(xa);
             fi_q <= v35_l40_xfint(xa);
+            pa_q <= v35_l40_ypark(ya);
+            pk_w <= pk;
             pd <= pd_nx;
         end
     end
-    always_ff @(posedge clock) begin
+    always_ff @(posedge clk) begin
         if (!reset_n) begin
             upc <= UROM_RESET;
             retr <= '0;
             cnt <= 9'd0;
             sp <= 1'b0;
-            halted <= 1'b0;
             lk_o <= 1'b0;
         end else if (ce_a) begin
             upc <= upc_n;
@@ -753,7 +818,6 @@ module v35_useq
                 retr <= inc;
             else if (ex_b && word.seq == SQ_DISP && dc_b)
                 retr <= dr_b;      // (MX1) the dispatch's call of an EA head
-            halted <= (halted || (ex_b && word.halt)) && !wake;     // (F3) the release
             // (WO38) the look held open from an E word that releases the next opcode (not a
             // no-boundary E: nb) to its dispatch word's execution
             if (ex_b && word.e)
@@ -775,7 +839,7 @@ module v35_useq
     // is a routine's entry, not yet executed; an entry word is never the dispatch word, and an
     // entry word that is an E word executes with ex)
     reg        at_entry = 1'b0;
-    always_ff @(posedge clock) begin
+    always_ff @(posedge clk) begin
         if (!reset_n)
             at_entry <= 1'b0;
         else if (ce_a && ex_b)
@@ -787,19 +851,33 @@ module v35_useq
     reg chk_on = 1'b0;
     integer chk_n = 0;
     initial chk_on = $test$plusargs("v35_chk");
+    // (WO55) the checks stand down while the save state holds the core frozen (no ce_a for 64 fabric
+    // clocks out of reset: the registers hold, and the scramble proof sets some off their sources on
+    // purpose) and for the first 24 CPU clocks after it (to the exit's FLUSH, which rewrites the
+    // front end's registers: the class file's DERIVED exit / flush)
+    reg [6:0] chk_age = 7'd0;
+    reg [4:0] chk_rs = 5'd31;
+    always @(posedge clk) begin
+        chk_age <= ce_a ? 7'd0 : (chk_age == 7'd127 ? 7'd127 : chk_age + 7'd1);
+        if (reset_n && chk_age == 7'd127)
+            chk_rs <= 5'd0;
+        else if (ce_a && chk_rs != 5'd31)
+            chk_rs <= chk_rs + 5'd1;
+    end
+    wire chk_ck = chk_on && chk_age < 7'd64 && chk_rs >= 5'd24;
     // (MX5) the address read at ce_b against tick B's, and the derived bits against the word
     reg [UADDR_W-1:0] upc_ab = '0;
-    always @(posedge clock) if (ce_b) upc_ab <= upc_a;
+    always @(posedge clk) if (ce_b) upc_ab <= upc_a;
     // (qprobe round 6, timing) the ROM's address as formed against upc_a
     reg [UADDR_W-1:0] ra_ab = '0, ra_rb = '0;
-    always @(posedge clock) if (ce_b) begin
+    always @(posedge clk) if (ce_b) begin
         ra_ab <= raddr;
         ra_rb <= !reset_n ? UROM_RESET : upc_a;
     end
     // (timing repair 1) the address against its reference, every clock; ((work order 26) the
     // high part's copy is gone) and the address inside the one part
-    always @(posedge clock) begin
-        if (chk_on && (raddr !== (!reset_n ? UROM_RESET : upc_a) || raddr[UADDR_W-1:11] != '0)) begin
+    always @(posedge clk) begin
+        if (chk_ck && (raddr !== (!reset_n ? UROM_RESET : upc_a) || raddr[UADDR_W-1:11] != '0)) begin
             chk_n = chk_n + 1;
             if (chk_n <= 20)
                 $display("v35 chk: useq: the ROM's address differs from its reference or leaves the ROM at %0t", $time);
@@ -807,8 +885,8 @@ module v35_useq
     end
     // (MX5c) the registered stall outcome against the stalls of the facts as they stand, every
     // clock
-    always @(posedge clock) begin
-        if (chk_on && reset_n && st_r !== stall_f(si_now)) begin
+    always @(posedge clk) begin
+        if (chk_ck && reset_n && st_r !== stall_f(si_now)) begin
             chk_n = chk_n + 1;
             if (chk_n <= 20)
                 $display("v35 chk: useq: the registered stall outcome differs at %0t", $time);
@@ -822,8 +900,8 @@ module v35_useq
         if (pm_q && word.vk)
             pre_w.post = 1'b1;
     end
-    always @(posedge clock) begin
-        if (chk_on && reset_n && ce_a) begin
+    always @(posedge clk) begin
+        if (chk_ck && reset_n && ce_a) begin
             // (qprobe round 17) the DISPM source is withdrawn (no routine had one; uasm rejects it)
             if (ex && word.seq == SQ_DISPM) begin
                 chk_n = chk_n + 1;
@@ -873,7 +951,7 @@ module v35_useq
     end
     reg [31:0] r0 = 32'd0, r1 = 32'd0, r2 = 32'd0;     // the reference's read data (ce_b)
     reg [31:0] q0 = 32'd0, q1 = 32'd0, q2 = 32'd0;     // ... its word register (ce_a)
-    always @(posedge clock) begin
+    always @(posedge clk) begin
         if (!reset_n || ce_b) begin
             r0 <= rom0[raddr[10:0]];
             r1 <= rom1[raddr[10:0]];
@@ -888,7 +966,7 @@ module v35_useq
     wire [95:0] rw_ref = {r2, r1, r0};
     wire [95:0] qw_ref = {q2, q1, q0};
     reg         ramen_c = 1'b1;             // RAMEN as the word register has it (the checker's)
-    always @(posedge clock)
+    always @(posedge clk)
         if (!reset_n || ce_a)
             ramen_c <= ramen;
     v35_uword_t nx_raw, w_raw, nx_ref, w_ref;
@@ -902,22 +980,31 @@ module v35_useq
         w_ref = w_raw;
         if (ee_nx) begin
             nx_ref.e = 1'b1;
-            nx_ref.ro = 1'b1;
+            nx_ref.ro = !e2_nx;
             nx_ref.nb = 1'b0;
         end
+        if (er_nx)
+            nx_ref.ro = 1'b1;
         if (ed_nx)
             nx_ref.seq = SQ_DISP;
         if (ee_q) begin
             w_ref.e = 1'b1;
-            w_ref.ro = 1'b1;
+            w_ref.ro = !e2_q;
             w_ref.nb = 1'b0;
         end
+        if (er_q)
+            w_ref.ro = 1'b1;
         if (ed_q)
             w_ref.seq = SQ_DISP;
         // (WO47) the access wait and the mode posts, decoded from the reference's own fields
         // (the next word with RAMEN, the word now with RAMEN as it was loaded: ramen_c)
         nx_ref = ref_mode(nx_ref, ramen);
         w_ref = ref_mode(w_ref, ramen_c);
+        // (WO54) a take point's target with the save-state request: the park's entries
+        if (nx_ref.seq == SQ_TKI && pk)
+            nx_ref.tgt = nx_ref.tgt == L40_TKI0 ? UROM_SS : UROM_SSK;
+        if (w_ref.seq == SQ_TKI && pk_w)
+            w_ref.tgt = w_ref.tgt == L40_TKI0 ? UROM_SS : UROM_SSK;
         // (WO47, round 4) the derived POST bit the slot reads: a p1 word's in both modes
         pd_ref = pre(nx_ref);
         if (pre(nx_raw).post && nx_raw.vk && !ramen)
@@ -936,10 +1023,11 @@ module v35_useq
             ref_mode.flush = 1'b0;
             if (rm)
                 ref_mode.bus = BQ_NONE;
-        end
+        end else if (w.vk && w.flush && !w.bi && w.rl != RL_X)     // (WO48) er: never a FLUSH
+            ref_mode.flush = 1'b0;
     endfunction
     wire       kw_ref = nx_ref.d1 == MD_OPRW || nx_ref.d2 == MD_OPRW;
-    always @(posedge clock) begin
+    always @(posedge clk) begin
         if (chk_on) begin
             // the word, whole
             if (word !== w_ref) begin
@@ -962,7 +1050,11 @@ module v35_useq
                              $time);
             end
             // the one-bit flops beside the word
-            if (su_q !== word.susp || iv_q !== (word.alu == AL_IVEC) || fi_q !== (word.alu == AL_FINT)) begin
+            if (su_q !== word.susp || iv_q !== (word.alu == AL_IVEC) || fi_q !== (word.alu == AL_FINT)
+                || pa_q !== (word.susp && word.ist && word.d1 == MD_NONE && word.s1 == SR_ZERO
+                             && word.d2 == MD_NONE && word.s2 == SR_ZERO && word.wr == RS_NONE
+                             && word.ws == SR_ZERO && word.ea == EA_NONE && word.bus == BQ_NONE
+                             && word.seg == SG_DEF && !word.pfx && !word.halt)) begin
                 chk_n = chk_n + 1;
                 if (chk_n <= 20)
                     $display("v35 chk: useq: a flop beside the word differs from its field at %0t", $time);
