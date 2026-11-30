@@ -347,10 +347,10 @@ void SimCore::DebugLinkWriteReg(uint32_t offset, uint8_t value)
     const uint32_t addr = (mDebugLinkBase + offset * 2) & DL_ROM_MASK;
     Memory(MemoryRegion::CPU_ROM).Write(addr, 1, &value);
 
-    // rom_cache: 256 lines of 8 bytes, index address bits 10-3, tag {version, address bits 19-11}
+    // rom_cache: 256 lines of 8 bytes, index address bits 10-3, tag {valid, version, address bits 19-11}
     auto &cache = mTop->rootp->vlSymsp->TOP__sim_top__m90_inst__rom_cache;
     const uint32_t index = (addr >> 3) & 0xff;
-    const uint32_t tag = ((uint32_t)cache.version << 9) | ((addr >> 11) & 0x1ff);
+    const uint32_t tag = (1u << 11) | ((uint32_t)cache.version << 9) | ((addr >> 11) & 0x1ff);
     if (cache.cache_tag[index] == tag)
     {
         const int shift = (addr & 7) * 8;

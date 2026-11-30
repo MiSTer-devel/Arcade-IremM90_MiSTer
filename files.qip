@@ -21,12 +21,26 @@ set_global_assignment -name SYSTEMVERILOG_FILE rtl/hiscore.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/rom_cache.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/vshrink.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/irem_video.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/ram.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/savestates.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/memory_stream.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/ddram.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/savestate_ui.sv
 
 set_global_assignment -name QIP_FILE rtl/V35/v35.qip
-set_global_assignment -name VERILOG_FILE rtl/tv80/tv80s.v
-set_global_assignment -name VERILOG_FILE rtl/tv80/tv80_core.v
-set_global_assignment -name VERILOG_FILE rtl/tv80/tv80_alu.v
-set_global_assignment -name VERILOG_FILE rtl/tv80/tv80_mcode.v
-set_global_assignment -name VERILOG_FILE rtl/tv80/tv80_reg.v
-set_global_assignment -name QIP_FILE rtl/jt51/jt51.qip
+
+# The Z80 and YM2151 with generated savestate ports (docs/savestates.md); the plain cores in the
+# else branch have no savestate support
+if (1) {
+    set_global_assignment -name VERILOG_MACRO "USE_AUTO_SS=1"
+    set_global_assignment -name SYSTEMVERILOG_FILE rtl/tv80_auto_ss.sv
+    set_global_assignment -name SYSTEMVERILOG_FILE rtl/jt51_auto_ss.sv
+} else {
+    set_global_assignment -name VERILOG_FILE rtl/tv80/tv80s.v
+    set_global_assignment -name VERILOG_FILE rtl/tv80/tv80_core.v
+    set_global_assignment -name VERILOG_FILE rtl/tv80/tv80_alu.v
+    set_global_assignment -name VERILOG_FILE rtl/tv80/tv80_mcode.v
+    set_global_assignment -name VERILOG_FILE rtl/tv80/tv80_reg.v
+    set_global_assignment -name QIP_FILE rtl/jt51/jt51.qip
+}
 

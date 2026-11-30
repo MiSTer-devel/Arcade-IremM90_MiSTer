@@ -186,7 +186,6 @@ assign {UART_RTS, UART_TXD, UART_DTR} = 0;
 assign {SD_SCK, SD_MOSI, SD_CS} = 'Z;
 assign CLK_VIDEO = clk_sys;
 
-assign DDRAM_CLK = clk_sys;
 
 assign VGA_F1 = 0;
 assign VGA_SCALER = 0;
@@ -212,8 +211,9 @@ wire [1:0] dbg_en_layers = ~status[65:64];
 wire dbg_solid_sprites = status[67];
 
 `include "build_id.v"
+localparam [63:0] SS_VERSION = 64'(`BUILD_DATE);
 localparam CONF_STR = {
-    "IremM90;;",
+    "IremM90;SS3E000000:400000;",
     "-;",
     "P1,Video Settings;",
     "P1O[2:1],Aspect ratio,Original,Full Screen,[ARC1],[ARC2];",
@@ -231,6 +231,11 @@ localparam CONF_STR = {
     "-;",
     "O[8],Autosave Score Data,Off,On;",
     "-;",
+    "O[42:41],Savestate Slot,1,2,3,4;",
+    "O[40],Autoincrement Slot,Off,On;",
+    "R[43],Save state (Alt-F1);",
+    "R[44],Restore state (F1);",
+    "-;",
     "DIP;",
     "-;",
     "P2,Debug;",
@@ -240,6 +245,20 @@ localparam CONF_STR = {
     "P2O[67],Solid Sprites,Off,On;",
     "-;",
     "T[0],Reset;",
+    "I,",
+    "Slot=DPAD|Save/Load=Start+DPAD,",
+    "Active Slot 1,",
+    "Active Slot 2,",
+    "Active Slot 3,",
+    "Active Slot 4,",
+    "Save to state 1,",
+    "Restore state 1,",
+    "Save to state 2,",
+    "Restore state 2,",
+    "Save to state 3,",
+    "Restore state 3,",
+    "Save to state 4,",
+    "Restore state 4;",
     "DEFMRA,/_Arcade/m90_test.mra;",
     "V,v",`BUILD_DATE
 };
@@ -248,6 +267,9 @@ wire        forced_scandoubler;
 wire  [1:0] buttons;
 wire [128:0] status;
 wire [10:0] ps2_key;
+
+wire        info_req;
+wire  [7:0] info_index;
 
 wire ioctl_rom_wait;
 wire ioctl_hs_upload_req;
@@ -290,6 +312,10 @@ hps_io #(.CONF_STR(CONF_STR)) hps_io
     .buttons(buttons),
     .status(status),
     .status_menumask({direct_video}),
+    .status_in({status[127:43], ss_slot, status[40:0]}),
+    .status_set(ss_status_set),
+    .info_req(info_req),
+    .info(info_index),
 
     .ioctl_download(ioctl_download),
     .ioctl_upload(ioctl_upload),
@@ -400,17 +426,35 @@ wire rom_data_wait;
 wire rom_data_strobe;
 wire [7:0] rom_data;
 
-wire   [7:0] ROTATE_DDRAM_BURSTCNT, ROM_DDRAM_BURSTCNT;
-wire  [28:0] ROTATE_DDRAM_ADDR, ROM_DDRAM_ADDR;
-wire         ROTATE_DDRAM_RD, ROM_DDRAM_RD;
-wire   [7:0] ROTATE_DDRAM_BE, ROM_DDRAM_BE;
-wire         ROTATE_DDRAM_WE, ROM_DDRAM_WE;
+wire   [7:0] ROM_DDRAM_BURSTCNT;
+wire  [28:0] ROM_DDRAM_ADDR;
+wire         ROM_DDRAM_RD;
+wire   [7:0] ROM_DDRAM_BE;
+wire         ROM_DDRAM_WE;
 
-assign DDRAM_BURSTCNT = rom_load_busy ? ROM_DDRAM_BURSTCNT : ROTATE_DDRAM_BURSTCNT;
-assign DDRAM_ADDR     = rom_load_busy ? ROM_DDRAM_ADDR     : ROTATE_DDRAM_ADDR;
-assign DDRAM_RD       = rom_load_busy ? ROM_DDRAM_RD       : ROTATE_DDRAM_RD;
-assign DDRAM_BE       = rom_load_busy ? ROM_DDRAM_BE       : ROTATE_DDRAM_BE;
-assign DDRAM_WE       = rom_load_busy ? ROM_DDRAM_WE       : ROTATE_DDRAM_WE;
+// DDR has three users: the ROM download (while it runs, the core is held in reset), then the
+// savestate streamer (first, while it holds `acquire`) and the rotation framebuffer, through
+// ddr_mux.
+ddr_if ddr_ss(), ddr_rotate(), ddr_host();
+
+ddr_mux ddr_mux(
+    .clk(clk_sys),
+    .x(ddr_host),
+    .a(ddr_ss),
+    .b(ddr_rotate)
+);
+
+assign ddr_host.rdata = DDRAM_DOUT;
+assign ddr_host.rdata_ready = DDRAM_DOUT_READY & ~rom_load_busy;
+assign ddr_host.busy = DDRAM_BUSY;
+
+assign DDRAM_CLK      = clk_sys;
+assign DDRAM_BURSTCNT = rom_load_busy ? ROM_DDRAM_BURSTCNT : ddr_host.burstcnt;
+assign DDRAM_ADDR     = rom_load_busy ? ROM_DDRAM_ADDR     : ddr_host.addr[31:3];
+assign DDRAM_RD       = rom_load_busy ? ROM_DDRAM_RD       : ddr_host.read;
+assign DDRAM_BE       = rom_load_busy ? ROM_DDRAM_BE       : ddr_host.byteenable;
+assign DDRAM_WE       = rom_load_busy ? ROM_DDRAM_WE       : ddr_host.write;
+assign DDRAM_DIN      = ddr_host.wdata;
 
 ddr_download_adaptor ddr_download(
     .clk(clk_sys),
@@ -515,7 +559,7 @@ wire [7:0] core_r, core_g, core_b;
 wire core_hb, core_vb, core_hs, core_vs;
 wire core_ce_pix;
 
-m90 m90(
+m90 #(.SS_VERSION(SS_VERSION)) m90(
     .clk_sys(clk_sys),
     .clk_ram(clk_ram),
     .ce_pix(core_ce_pix),
@@ -582,7 +626,13 @@ m90 m90(
     .hs_read,
 
     .dbg_en_layers(dbg_en_layers),
-    .dbg_solid_sprites(dbg_solid_sprites)
+    .dbg_solid_sprites(dbg_solid_sprites),
+
+    .ddr(ddr_ss),
+    .ss_index(ss_slot),
+    .ss_do_save(ss_save),
+    .ss_do_restore(ss_load),
+    .ss_state_out()
 );
 
 
@@ -593,6 +643,10 @@ wire          rotate         = status[10];
 wire [1:0]    ar             = status[2:1];
 wire [2:0]    scandoubler_fx = status[31:29];
 wire [1:0]    scale          = status[6:5];
+
+wire [28:0] rot_ddram_addr;
+assign ddr_rotate.addr = {rot_ddram_addr, 3'b000};
+assign ddr_rotate.acquire = 0;
 
 irem_video irem_video(
     .CLK_VIDEO,
@@ -619,18 +673,50 @@ irem_video irem_video(
     .FB_BASE, .FB_STRIDE,
     .FB_VBL, .FB_LL,
 
-    .DDRAM_BUSY(DDRAM_BUSY),
-    .DDRAM_BURSTCNT(ROTATE_DDRAM_BURSTCNT),
-    .DDRAM_ADDR(ROTATE_DDRAM_ADDR),
-    .DDRAM_DIN(DDRAM_DIN),
-    .DDRAM_BE(ROTATE_DDRAM_BE),
-    .DDRAM_WE(ROTATE_DDRAM_WE),
-    .DDRAM_RD(ROTATE_DDRAM_RD),
+    .DDRAM_BUSY(ddr_rotate.busy),
+    .DDRAM_BURSTCNT(ddr_rotate.burstcnt),
+    .DDRAM_ADDR(rot_ddram_addr),
+    .DDRAM_DIN(ddr_rotate.wdata),
+    .DDRAM_BE(ddr_rotate.byteenable),
+    .DDRAM_WE(ddr_rotate.write),
+    .DDRAM_RD(ddr_rotate.read),
 
     .CE_PIXEL,
     .VGA_R, .VGA_G, .VGA_B,
     .VGA_HS, .VGA_VS, .VGA_DE,
     .VGA_SL
+);
+
+///////////////////      SAVESTATES        //////////////////
+// OSD: slot, autoincrement, R[43] save / R[44] restore; hotkeys Alt-F1 save, F1 restore;
+// the SS button (joystick bit 14) with the D-pad picks a slot, with Start+D-pad saves/loads.
+
+wire ss_load, ss_save;
+wire [1:0] ss_slot;
+wire ss_status_set;
+
+savestate_ui #(.INFO_TIMEOUT_BITS(25)) savestate_ui
+(
+    .clk            (clk_sys),
+    .ps2_key        (ps2_key[10:0]),
+    .allow_ss       (1),
+    .joySS          (joystick_combined[14]),
+    .joyRight       (joystick_combined[0]),
+    .joyLeft        (joystick_combined[1]),
+    .joyDown        (joystick_combined[2]),
+    .joyUp          (joystick_combined[3]),
+    .joyStart       (joystick_combined[10]),
+    .joyRewind      (0),
+    .rewindEnable   (0),
+    .status_slot    (status[42:41]),
+    .autoincslot    (status[40]),
+    .OSD_saveload   (status[44:43]),
+    .ss_save        (ss_save),
+    .ss_load        (ss_load),
+    .ss_info_req    (info_req),
+    .ss_info        (info_index),
+    .statusUpdate   (ss_status_set),
+    .selected_slot  (ss_slot)
 );
 
 pause pause(

@@ -11,7 +11,7 @@
     <players>2</players>
     <joystick>8-way</joystick>
     <num_buttons>2</num_buttons>
-    <buttons default="B,A,Start,Select" names="Button 1,Button 2,-,-,-,-,Start,Coin,P2 Start,Pause"></buttons>
+    <buttons default="B,A,Start,Select" names="Button 1,Button 2,-,-,-,-,Start,Coin,P2 Start,Pause,SS"></buttons>
     <switches default="00 00 00">
         <dip bits="5" ids="Yes,No" name="Allow Continue"></dip>
         <dip bits="6" ids="Off,On" name="Demo Sounds"></dip>

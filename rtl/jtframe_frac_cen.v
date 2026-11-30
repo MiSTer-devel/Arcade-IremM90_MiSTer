@@ -10,7 +10,12 @@ module jtframe_frac_cen #(parameter W=2)(
     input   [9:0] n,         // numerator
     input   [9:0] m,         // denominator
     output reg [W-1:0] cen,
-    output reg [W-1:0] cenb // 180 shifted
+    output reg [W-1:0] cenb, // 180 shifted
+
+    // (M90 local) savestates: the divider's phase {half, edgecnt, cencnt}, and its restore
+    output [W+11:0] ss_state,
+    input           ss_wr,
+    input  [W+11:0] ss_din
 );
 
 wire [10:0] step={1'b0,n};
@@ -34,10 +39,15 @@ reg  [W-1:0] edgecnt = {W{1'b0}};
 wire [W-1:0] next_edgecnt = edgecnt + 1'b1;
 wire [W-1:0] toggle = next_edgecnt & ~edgecnt;
 
+assign ss_state = { half, edgecnt, cencnt };
+
 always @(posedge clk) begin
     cen  <= {W{1'b0}};
     cenb <= {W{1'b0}};
 
+    if (ss_wr) begin
+        { half, edgecnt, cencnt } <= ss_din;
+    end else
     if (cen_in) begin
         if( cencnt >= absmax ) begin
             // something went wrong: restart

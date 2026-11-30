@@ -20,7 +20,9 @@
 
 import board_pkg::*;
 
-module m90 (
+module m90 #(
+    parameter [63:0] SS_VERSION = 64'd0
+) (
     input clk_sys,
     input clk_ram,
 
@@ -94,7 +96,14 @@ module m90 (
     input hs_read,
 
     input [1:0] dbg_en_layers,
-    input dbg_solid_sprites
+    input dbg_solid_sprites,
+
+    // savestates (docs/savestates.md)
+    ddr_if.to_host ddr,
+    input [1:0] ss_index,
+    input ss_do_save,
+    input ss_do_restore,
+    output [3:0] ss_state_out
 );
 
 assign ioctl_upload_index = 8'd1;
@@ -117,6 +126,45 @@ always @(posedge clk_sys) begin
     end
 end
 
+// The OSD pause or a savestate's. Everything `paused` stopped stops for either; the hiscore
+// module only uses the OSD's (cpu_paused).
+reg ss_paused /* verilator public_flat_rd */ = 0;
+wire sys_paused = paused | ss_paused;
+
+// Savestate fabric and controller state (the logic is at the end of the module)
+wire [9:0] beam_h, beam_v;
+
+ssbus_if ssbus();
+ssbus_if ssb[SSIDX_COUNT]();
+
+typedef enum logic [3:0] {
+    SST_IDLE         = 4'd0,
+    SST_PARK         = 4'd1,
+    SST_SETTLE       = 4'd2,
+    SST_SAVE_WAIT    = 4'd3,
+    SST_RESTORE_WAIT = 4'd4
+} ss_state_t;
+
+ss_state_t ss_state /* verilator public_flat_rd */ = SST_IDLE;
+wire ss_parking = ss_state == SST_PARK;
+
+// The V35 is held parked through the pause, so it resumes with the rest: its resume is a fixed
+// 557 clocks after ss_req falls, at a save as at a restore.
+wire v35_ss_req = ss_state != SST_IDLE | ss_paused;
+wire v35_ss_parked /* verilator public_flat_rd */;
+
+reg [9:0] v35_ss_addr;
+reg [15:0] v35_ss_din;
+reg v35_ss_we, v35_ss_rd;
+wire [15:0] v35_ss_dout;
+wire v35_ss_valid;
+reg v35_ss_pending;
+
+// GLOBAL section restore writes, decoded here for the blocks that own the registers
+wire ss_glb_wr = ssb[SSIDX_GLOBAL].access(SSIDX_GLOBAL) & ssb[SSIDX_GLOBAL].write;
+wire [2:0] ss_glb_addr = ssb[SSIDX_GLOBAL].addr[2:0];
+wire [63:0] ss_glb_data = ssb[SSIDX_GLOBAL].data;
+
 
 wire ce_6m;
 wire ce_13m;
@@ -126,7 +174,11 @@ jtframe_frac_cen #(2) pixel_cen
     .cen_in(1),
     .n(10'd1),
     .m(10'd3),
-    .cen({ce_6m, ce_13m})
+    .cen({ce_6m, ce_13m}),
+    .cenb(),
+    .ss_state(),
+    .ss_wr(1'b0),       // free-running
+    .ss_din(14'd0)
 );
 
 // The V35's X1 is 16 MHz: ce_16m is its rising edge
@@ -137,7 +189,11 @@ jtframe_frac_cen #(2) cpu_cen
     .cen_in(1),
     .n(10'd2),
     .m(10'd5),
-    .cen({ce_8m, ce_16m})
+    .cen({ce_8m, ce_16m}),
+    .cenb(),
+    .ss_state(),
+    .ss_wr(1'b0),       // free-running
+    .ss_din(14'd0)
 );
 wire clock = clk_sys;
 
@@ -195,31 +251,63 @@ always @(posedge clk_sys) begin
     end else begin
         if (ce_16m) begin
             if (~cpu_rom_ready & ~&deferred_ce) deferred_ce <= deferred_ce + 16'd1;
-        end else if (cpu_rom_ready & ~paused & |deferred_ce) begin
+        end else if (cpu_rom_ready & ~sys_paused & |deferred_ce) begin
             deferred_ce <= deferred_ce - 16'd1;
         end
+        if (ss_glb_wr && ss_glb_addr == 3'd1) deferred_ce <= ss_glb_data[15:0];
     end
 end
 
-wire ce_cpu = ~paused & cpu_rom_ready & (ce_16m | cpu_turbo | |deferred_ce);
+// A savestate's park runs the CPU to its next instruction boundary, also under the OSD pause
+wire ce_cpu = (~sys_paused | ss_parking) & cpu_rom_ready & (ce_16m | cpu_turbo | |deferred_ce);
 
 wire hs_access = hs_read | hs_write;
 assign hs_dout = hs_address[0] ? cpu_ram_dout[15:8] : cpu_ram_dout[7:0];
 
+// Work RAM, a byte lane each. The savestate streamer takes a lane's port while it reads or
+// writes its section (the CPU is parked).
+wire [14:0] cpu_ram_addr[2];
+wire [7:0] cpu_ram_data[2];
+wire cpu_ram_we[2];
+
+ram_ss_adaptor #(.WIDTH(8), .WIDTHAD(15), .SS_IDX(SSIDX_WORK_RAM_L)) cpu_ram_0_ss(
+    .clk(clk_sys),
+    .wren_in(hs_access ? (hs_write & ~hs_address[0]) : (cpu_ram_memrq & MWR & ~cpu_mem_addr[0])),
+    .addr_in(hs_access ? hs_address[15:1] : cpu_mem_addr[15:1]),
+    .data_in(hs_access ? hs_din : cpu_mem_out[7:0]),
+    .wren_out(cpu_ram_we[0]),
+    .addr_out(cpu_ram_addr[0]),
+    .data_out(cpu_ram_data[0]),
+    .q(cpu_ram_dout[7:0]),
+    .ssbus(ssb[SSIDX_WORK_RAM_L])
+);
+
+ram_ss_adaptor #(.WIDTH(8), .WIDTHAD(15), .SS_IDX(SSIDX_WORK_RAM_H)) cpu_ram_1_ss(
+    .clk(clk_sys),
+    .wren_in(hs_access ? (hs_write & hs_address[0]) : (cpu_ram_memrq & MWR & ~cpu_n_ube)),
+    .addr_in(hs_access ? hs_address[15:1] : cpu_mem_addr[15:1]),
+    .data_in(hs_access ? hs_din : cpu_mem_out[15:8]),
+    .wren_out(cpu_ram_we[1]),
+    .addr_out(cpu_ram_addr[1]),
+    .data_out(cpu_ram_data[1]),
+    .q(cpu_ram_dout[15:8]),
+    .ssbus(ssb[SSIDX_WORK_RAM_H])
+);
+
 singleport_ram #(.widthad(15), .width(8), .name("CPU0")) cpu_ram_0(
     .clock(clk_sys),
-    .address(hs_access ? hs_address[15:1] : cpu_mem_addr[15:1]),
+    .address(cpu_ram_addr[0]),
     .q(cpu_ram_dout[7:0]),
-    .wren(hs_access ? (hs_write & ~hs_address[0]) : (cpu_ram_memrq & MWR & ~cpu_mem_addr[0])),
-    .data(hs_access ? hs_din : cpu_mem_out[7:0])
+    .wren(cpu_ram_we[0]),
+    .data(cpu_ram_data[0])
 );
 
 singleport_ram #(.widthad(15), .width(8), .name("CPU1")) cpu_ram_1(
     .clock(clk_sys),
-    .address(hs_access ? hs_address[15:1] : cpu_mem_addr[15:1]),
+    .address(cpu_ram_addr[1]),
     .q(cpu_ram_dout[15:8]),
-    .wren(hs_access ? (hs_write & hs_address[0]) : (cpu_ram_memrq & MWR & ~cpu_n_ube)),
-    .data(hs_access ? hs_din : cpu_mem_out[15:8])
+    .wren(cpu_ram_we[1]),
+    .data(cpu_ram_data[1])
 );
 
 rom_cache rom_cache(
@@ -234,6 +322,7 @@ rom_cache rom_cache(
     .sdr_req(sdr_cpu_req),
     .sdr_rdy(sdr_cpu_rdy),
 
+    .flush(ss_paused),
     .read(cpu_rom_read),
     .rom_word_addr(cpu_rom_addr[19:1]),
     .rom_data(cpu_rom_data),
@@ -266,6 +355,7 @@ always @(posedge clk_sys) begin
         bank_select <= 4'd0;
     end else begin
         if (IOWR && cpu_word_addr == 8'h04) bank_select <= cpu_mem_out[3:0];
+        if (ss_glb_wr && ss_glb_addr == 3'd0) bank_select <= ss_glb_data[3:0];
     end
 end
 
@@ -329,7 +419,16 @@ V35 v35(
     .secure(board_cfg.secure),
     .secure_wr(bram_wr & bram_cs[0]),
     .secure_addr(bram_addr[7:0]),
-    .secure_byte(bram_data[7:0])
+    .secure_byte(bram_data[7:0]),
+
+    .ss_req(v35_ss_req),
+    .ss_parked(v35_ss_parked),
+    .ss_addr(v35_ss_addr),
+    .ss_din(v35_ss_din),
+    .ss_we(v35_ss_we),
+    .ss_rd(v35_ss_rd),
+    .ss_dout(v35_ss_dout),
+    .ss_valid(v35_ss_valid)
 );
 
 address_translator address_translator(
@@ -354,12 +453,28 @@ assign VBlank = vblank;
 
 wire [10:0] ga25_color;
 
+wire [10:0] palram_addr;
+wire [15:0] palram_data;
+wire palram_we;
+
+ram_ss_adaptor #(.WIDTH(16), .WIDTHAD(11), .SS_IDX(SSIDX_PALRAM)) palram_ss(
+    .clk(clk_sys),
+    .wren_in(MWR & palram_memrq),
+    .addr_in(palram_memrq ? cpu_mem_addr[11:1] : ga25_color),
+    .data_in(cpu_mem_out),
+    .wren_out(palram_we),
+    .addr_out(palram_addr),
+    .data_out(palram_data),
+    .q(palram_dout),
+    .ssbus(ssb[SSIDX_PALRAM])
+);
+
 singleport_ram #(.widthad(11), .width(16), .name("PALRAM")) palram(
     .clock(clk_sys),
-    .address(palram_memrq ? cpu_mem_addr[11:1] : ga25_color),
+    .address(palram_addr),
     .q(palram_dout),
-    .wren(MWR & palram_memrq),
-    .data(cpu_mem_out)
+    .wren(palram_we),
+    .data(palram_data)
 );
 
 
@@ -373,7 +488,7 @@ GA25 ga25(
 
     .reset(~reset_n),
 
-    .paused(paused),
+    .paused(sys_paused),
 
     .mem_cs(ga25_memrq),
     .cpu_cycle(cpu_ga25_cycle),
@@ -403,8 +518,14 @@ GA25 ga25(
 
     .color_out(ga25_color),
 
+    .hpos(beam_h),
+    .vpos(beam_v),
+
     .dbg_en_layers(dbg_en_layers),
-    .dbg_solid_sprites(dbg_solid_sprites)
+    .dbg_solid_sprites(dbg_solid_sprites),
+
+    .ssbus_vram(ssb[SSIDX_VRAM]),
+    .ssbus_regs(ssb[SSIDX_GA25_REGS])
 );
 
 wire [15:0] sound_sample;
@@ -412,7 +533,7 @@ sound sound(
     .clk(clk_sys),
     .reset(~reset_n),
 
-    .paused(paused),
+    .paused(sys_paused),
 
     .m99(board_cfg.m99),
 
@@ -425,10 +546,181 @@ sound sound(
     .bram_z80_cs(bram_cs[1]),
     .bram_sample_cs(bram_cs[2]),
 
-    .sound_out(sound_sample)
+    .sound_out(sound_sample),
+
+    .ssbus_ram(ssb[SSIDX_SOUND_RAM]),
+    .ssbus_regs(ssb[SSIDX_SOUND_REGS]),
+    .ssbus_z80(ssb[SSIDX_Z80]),
+    .ssbus_jt51(ssb[SSIDX_JT51])
 );
 
 assign AUDIO_L = sound_sample;
 assign AUDIO_R = sound_sample;
+
+///////////////////////////////////////////////////////////////////////
+// Savestates
+//
+// The ssbus fabric from Arcade-IremM72 (rtl/savestates.sv): memory_stream, in save_state_data,
+// gathers the sections into a DDR slot or scatters them back. The controller parks the V35
+// (its state port, held high to ss_parked), then pauses the rest, streams, and resumes when
+// the beam is back where it paused (docs/savestates.md).
+///////////////////////////////////////////////////////////////////////
+
+reg ss_write /* verilator public_flat_rd */ = 0;
+reg ss_read /* verilator public_flat_rd */ = 0;
+wire ss_busy;
+reg [63:0] ss_restored_version /* verilator public_flat */ = 0;
+
+ssbus_mux #(.COUNT(SSIDX_COUNT)) ssmux(
+    .clk(clk_sys),
+    .slave(ssbus),
+    .masters(ssb)
+);
+
+save_state_data save_state_data(
+    .clk(clk_sys),
+    .reset(~reset_n),
+    .ddr(ddr),
+    .index(ss_index),
+    .read_start(ss_read),
+    .write_start(ss_write),
+    .busy(ss_busy),
+    .ssbus(ssbus)
+);
+
+assign ss_state_out = ss_state;
+
+reg ss_restore;
+reg [2:0] ss_counter;
+// The pause point: the beam position. The resume is at its first clock, so the free-running
+// CPU and pixel clock enables can be a clock or two from where they were against the beam.
+reg [9:0] paused_v, paused_h;
+wire at_pause_point = beam_v == paused_v && beam_h == paused_h;
+
+always @(posedge clk_sys) begin
+    if (~reset_n) begin
+        ss_state <= SST_IDLE;
+        ss_paused <= 0;
+        ss_write <= 0;
+        ss_read <= 0;
+    end else begin
+        case (ss_state)
+            SST_IDLE: begin
+                if (ss_do_save | ss_do_restore) begin
+                    ss_restore <= ss_do_restore;
+                    ss_state <= SST_PARK;
+                end else if (ss_paused && at_pause_point) begin
+                    ss_paused <= 0;
+                end
+            end
+
+            // the V35 runs to an instruction boundary and freezes, its bus at rest
+            SST_PARK: begin
+                ss_counter <= 0;
+                if (v35_ss_parked) begin
+                    if (~ss_paused) begin
+                        ss_paused <= 1;
+                        paused_v <= beam_v;
+                        paused_h <= beam_h;
+                    end
+                    ss_state <= SST_SETTLE;
+                end
+            end
+
+            SST_SETTLE: begin
+                ss_counter <= ss_counter + 3'd1;
+                if (&ss_counter) begin
+                    if (ss_restore) begin
+                        ss_read <= 1;
+                        ss_state <= SST_RESTORE_WAIT;
+                    end else begin
+                        ss_write <= 1;
+                        ss_state <= SST_SAVE_WAIT;
+                    end
+                end
+            end
+
+            SST_SAVE_WAIT, SST_RESTORE_WAIT: begin
+                if (ss_busy & (ss_write | ss_read)) begin
+                    ss_write <= 0;
+                    ss_read <= 0;
+                end else if (~ss_busy & ~ss_write & ~ss_read) begin
+                    ss_state <= SST_IDLE;
+                end
+            end
+
+            default: ss_state <= SST_IDLE;
+        endcase
+
+        if (ss_glb_wr) begin
+            case (ss_glb_addr)
+            3'd2: paused_v <= ss_glb_data[9:0];
+            3'd3: paused_h <= ss_glb_data[9:0];
+            default: begin end
+            endcase
+        end
+    end
+end
+
+// GLOBAL: the bank select, the CE debt and the pause point
+always @(posedge clk_sys) begin
+    ssb[SSIDX_GLOBAL].setup(SSIDX_GLOBAL, 4, 1);
+    if (ssb[SSIDX_GLOBAL].access(SSIDX_GLOBAL)) begin
+        if (ssb[SSIDX_GLOBAL].read) begin
+            case (ssb[SSIDX_GLOBAL].addr[2:0])
+            3'd0: ssb[SSIDX_GLOBAL].read_response(SSIDX_GLOBAL, {60'd0, bank_select});
+            3'd1: ssb[SSIDX_GLOBAL].read_response(SSIDX_GLOBAL, {48'd0, deferred_ce});
+            3'd2: ssb[SSIDX_GLOBAL].read_response(SSIDX_GLOBAL, {54'd0, paused_v});
+            default: ssb[SSIDX_GLOBAL].read_response(SSIDX_GLOBAL, {54'd0, paused_h});
+            endcase
+        end else if (ssb[SSIDX_GLOBAL].write) begin
+            ssb[SSIDX_GLOBAL].write_ack(SSIDX_GLOBAL);
+        end
+    end
+end
+
+// VERSION: the build stamp, round-tripped so a restore can be checked against the build
+always @(posedge clk_sys) begin
+    ssb[SSIDX_VERSION].setup(SSIDX_VERSION, 1, 3);
+    if (ssb[SSIDX_VERSION].access(SSIDX_VERSION)) begin
+        if (ssb[SSIDX_VERSION].read) begin
+            ssb[SSIDX_VERSION].read_response(SSIDX_VERSION, SS_VERSION);
+        end else if (ssb[SSIDX_VERSION].write) begin
+            ss_restored_version <= ssb[SSIDX_VERSION].data;
+            ssb[SSIDX_VERSION].write_ack(SSIDX_VERSION);
+        end
+    end
+end
+
+// V35: the core's state port, 118h words (000h the format, 001h-023h the shift path, 080h-0FFh
+// the register RAM, 100h-117h the SFR bytes and pin keepers; the rest read 0 and ignore
+// writes). A read is answered when ss_valid comes back, four clocks after ss_rd; a write is
+// acked at once (a repeat while the streamer drops its request rewrites the same word).
+localparam int V35_SS_WORDS = 'h118;
+
+always @(posedge clk_sys) begin
+    ssb[SSIDX_V35].setup(SSIDX_V35, V35_SS_WORDS, 1);
+    v35_ss_we <= 0;
+    v35_ss_rd <= 0;
+
+    if (ssb[SSIDX_V35].access(SSIDX_V35)) begin
+        if (ssb[SSIDX_V35].write) begin
+            v35_ss_addr <= ssb[SSIDX_V35].addr[9:0];
+            v35_ss_din <= ssb[SSIDX_V35].data[15:0];
+            v35_ss_we <= 1;
+            ssb[SSIDX_V35].write_ack(SSIDX_V35);
+        end else if (ssb[SSIDX_V35].read) begin
+            if (~v35_ss_pending) begin
+                v35_ss_addr <= ssb[SSIDX_V35].addr[9:0];
+                v35_ss_rd <= 1;
+                v35_ss_pending <= 1;
+            end else if (v35_ss_valid) begin
+                ssb[SSIDX_V35].read_response(SSIDX_V35, {48'd0, v35_ss_dout});
+            end
+        end
+    end else begin
+        v35_ss_pending <= 0;
+    end
+end
 
 endmodule

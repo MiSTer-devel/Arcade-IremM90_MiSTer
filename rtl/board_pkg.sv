@@ -48,4 +48,24 @@ package board_pkg;
         bit rom_2mbit;
         bit [3:0] bank_mask;
     } board_cfg_t;
+
+    // Savestate section indices (ssbus chunk ids, docs/savestates.md)
+    parameter int SSIDX_GLOBAL      = 0;   // m90.sv: bank select, the CE debt, the pause point
+    parameter int SSIDX_WORK_RAM_L  = 1;   // 32K x 8 CPU work RAM, even bytes
+    parameter int SSIDX_WORK_RAM_H  = 2;   // odd bytes
+    parameter int SSIDX_V35         = 3;   // the V35's state port, words 000h-117h
+    parameter int SSIDX_VRAM        = 4;   // 32K x 16 GA25 VRAM
+    parameter int SSIDX_PALRAM      = 5;   // 2K x 16 palette RAM
+    parameter int SSIDX_GA25_REGS   = 6;   // GA25 scroll and control registers
+    // the Z80 before its RAM: a write it holds through the pause rewrites the saved byte
+    parameter int SSIDX_Z80         = 7;   // tv80_auto_ss via auto_save_adaptor2
+    parameter int SSIDX_JT51        = 8;   // jt51_auto_ss via auto_save_adaptor2
+    parameter int SSIDX_SOUND_RAM   = 9;   // 64K x 8 Z80 program and work RAM
+    parameter int SSIDX_SOUND_REGS  = 10;  // sound latch, NMI timer, sample player
+    parameter int SSIDX_VERSION     = 11;  // build stamp
+    parameter int SSIDX_COUNT       = 12;
+
+    // DDR window for savestate slots: 4 slots x 4MB from this base
+    // (save_state_data uses index * 0x400000, length 0x400000)
+    parameter bit [31:0] SS_DDR_BASE = 32'h3E00_0000;
 endpackage

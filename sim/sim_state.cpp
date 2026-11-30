@@ -33,12 +33,10 @@ const char *SaveStateStateName(uint8_t state)
     switch (state)
     {
     case 0: return "IDLE";
-    case 1: return "SAVE_WAIT_PAUSE";
-    case 2: return "SAVE_SETTLE";
-    case 3: return "SAVE_WAIT_WRITE";
-    case 6: return "RESTORE_WAIT_PAUSE";
-    case 7: return "RESTORE_WAIT_READ";
-    case 8: return "RESTORE_DRAIN";
+    case 1: return "PARK";
+    case 2: return "SETTLE";
+    case 3: return "SAVE_WAIT";
+    case 4: return "RESTORE_WAIT";
     default: return "UNKNOWN";
     }
 }

@@ -9,9 +9,13 @@ endif
 OBJ_DIR = obj
 VERILATED_DIR = verilated
 
-# Savestates: the core has no savestate support yet.  SAVESTATES=1 builds
-# sim_top/the harness with the DDR/ssbus plumbing connected (M90_SAVESTATES).
-SAVESTATES ?= 0
+# Savestates: SAVESTATES=0 leaves the state.* methods and the GUI section out of the harness
+# (the core always has the controller).
+SAVESTATES ?= 1
+
+# The Z80 and YM2151 with their generated savestate ports (rtl/tv80_auto_ss.sv,
+# rtl/jt51_auto_ss.sv); 0 builds the plain cores, whose state is then not saved
+USE_AUTO_SS ?= 1
 
 GAME ?= dynablst
 
@@ -86,18 +90,23 @@ V35_CORE = v35_front_pkg v35_pkg v35_fn_pkg v35_bus v35_queue v35_loader v35_use
            v35_regram v35_sfr v35_refresh v35_ss v35_top v35
 HDL_SRC += $(patsubst %,../rtl/V35/%.sv,$(V35_CORE))
 V35_DEPS = $(wildcard ../rtl/V35/*.svh) $(wildcard ../rtl/V35/*.hex)
+HDL_SRC += ../rtl/savestates.sv ../rtl/ddram.sv ../rtl/memory_stream.sv ../rtl/ram.sv
 HDL_SRC += ../rtl/m90.sv ../rtl/pal.sv ../rtl/dpramv.sv ../rtl/rom.sv ../rtl/rom_cache.sv
 HDL_SRC += ../rtl/ga25.sv ../rtl/ga25_sdram.sv ../rtl/ga25_shifter.sv ../rtl/ga25_layer.sv
 HDL_SRC += ../rtl/ga25_obj.sv ../rtl/ga25_linebuffer.sv
 HDL_SRC += ../rtl/sound.sv ../rtl/jtframe_frac_cen.v
+ifeq ($(USE_AUTO_SS),1)
+VERILATOR_ARGS += -DUSE_AUTO_SS
+HDL_SRC += ../rtl/tv80_auto_ss.sv ../rtl/jt51_auto_ss.sv
+else
 HDL_SRC += ../rtl/tv80/tv80s.v ../rtl/tv80/tv80_core.v ../rtl/tv80/tv80_alu.v ../rtl/tv80/tv80_mcode.v ../rtl/tv80/tv80_reg.v
 HDL_SRC += $(wildcard ../rtl/jt51/jt51*.v)
+endif
 HDL_SRC += ../sys/iir_filter.v
 HDL_SRC += sim_top.sv
 HDL_SRC += verilator.vlt
 
 ifeq ($(SAVESTATES),1)
-VERILATOR_ARGS += -DM90_SAVESTATES
 CPPFLAGS += -DSIM_HAS_SAVESTATES
 endif
 

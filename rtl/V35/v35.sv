@@ -16,7 +16,9 @@
 // - Inputs. N/S low (`secure`) starts the core in secure mode (PSW.MD 0), translating opcodes
 //   through the table written over secure_wr while reset is held. P1's pins also read NMI,
 //   INTP0-2, INT and READY, as on the part. The NMI pin is driven high while `nmi` is low.
-// - The save state port is not used yet.
+// - Save state. The core's state port is passed through (ss_*): hold ss_req high until
+//   ss_parked, read or write the words (000h-117h, ss_valid four clocks behind ss_rd), drop
+//   ss_req. See CORE_NOTES.md, work orders 54 and 55.
 // - READY is pin P17. The core only waits for it once the program sets PMC1 bit 7 and the
 //   cycle's WTC field to 3, as on the real part; the M90 games do this for the GA25's block.
 module V35(
@@ -60,7 +62,17 @@ module V35(
 
     input secure_wr,
     input [7:0] secure_addr,
-    input [7:0] secure_byte
+    input [7:0] secure_byte,
+
+    // Save state port
+    input               ss_req,
+    output              ss_parked,
+    input       [9:0]   ss_addr,
+    input       [15:0]  ss_din,
+    input               ss_we,
+    input               ss_rd,
+    output      [15:0]  ss_dout,
+    output              ss_valid
 );
 
 wire        pin_a0, pin_a19, pin_a18_ube;
@@ -111,14 +123,14 @@ v35_top #(.UROM_DIR(UROM_DIR)) core(
     .tt_we(secure_wr),
     .tt_a(secure_addr),
     .tt_d(secure_byte),
-    .ss_req(1'b0),
-    .ss_parked(),
-    .ss_addr(10'd0),
-    .ss_din(16'd0),
-    .ss_we(1'b0),
-    .ss_rd(1'b0),
-    .ss_dout(),
-    .ss_valid()
+    .ss_req(ss_req),
+    .ss_parked(ss_parked),
+    .ss_addr(ss_addr),
+    .ss_din(ss_din),
+    .ss_we(ss_we),
+    .ss_rd(ss_rd),
+    .ss_dout(ss_dout),
+    .ss_valid(ss_valid)
 );
 
 reg       mreq_n_q = 1'b1;

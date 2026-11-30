@@ -89,14 +89,9 @@ Method families:
 
 ## Notes / current limitations
 
-- **Save states**: the core does not support them yet. The sim keeps the
-  plumbing so that adding them is mostly RTL work: `sim_top` has the DDR and
-  `ss_*` ports, plus `SimDDR`, `SimState`, the `state.*` methods and the GUI
-  section (`states/<game>/NNN.m90state`). It is all disabled unless built with
-  `make SAVESTATES=1`. That defines `M90_SAVESTATES` for Verilator and
-  `SIM_HAS_SAVESTATES` for the harness. Until the core is wired up in
-  `sim_top.sv`, that build stops with a Verilog `` `error ``. In the default
-  build, `state.*` returns `unsupported`.
+- **Save states**: `state.save` / `state.load` / `state.list` and the GUI section write
+  `states/<game>/NNN.m90state` through the core's controller and `SimDDR`
+  (`../docs/savestates.md`). `make SAVESTATES=0` leaves them out of the harness.
 - nvram/hiscore: not wired into the sim.
 - The CPU window disassembles with capstone in x86-16 mode. All the games use
   V35 opcode encryption, so the listing shows the encrypted bytes as stored

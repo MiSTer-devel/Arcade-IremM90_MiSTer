@@ -13,6 +13,7 @@ module rom_cache(
     input               sdr_rdy,
 
     input               n_bcyst,
+    input               flush,      // held: every line is invalidated, one a clock (savestates)
     input               read,
     input [18:0]        rom_word_addr,
     output [15:0]       rom_data,
@@ -21,15 +22,20 @@ module rom_cache(
 
 localparam CACHE_WIDTH = 8;
 
-wire [18-CACHE_WIDTH:0] tag = { version, rom_word_addr[18:CACHE_WIDTH+2] };
+// A tag is {valid, version, address bits 18:CACHE_WIDTH+2}. A flush clears the valid bits, so a
+// savestate's save and its restore resume with the same (empty) cache and the same stalls.
+wire [19-CACHE_WIDTH:0] tag = { 1'b1, version, rom_word_addr[18:CACHE_WIDTH+2] };
 wire [CACHE_WIDTH-1:0] index = rom_word_addr[CACHE_WIDTH+1:2];
 
 reg [1:0] version;
 reg [63:0] cache_data[2**CACHE_WIDTH];
-reg [18-CACHE_WIDTH:0] cache_tag[2**CACHE_WIDTH];
+reg [19-CACHE_WIDTH:0] cache_tag[2**CACHE_WIDTH];
 
 reg [63:0] cache_line;
-reg [18-CACHE_WIDTH:0] cached_tag;
+reg [19-CACHE_WIDTH:0] cached_tag;
+
+reg [CACHE_WIDTH-1:0] flush_index = 0;
+reg flush_done = 0;
 
 always_comb begin
     case(rom_word_addr[1:0])
@@ -59,6 +65,15 @@ always_ff @(posedge clk) begin
     
     if (~read) checked <= 0;
 
+    if (~flush) begin
+        flush_index <= 0;
+        flush_done <= 0;
+    end else if (~flush_done) begin
+        cache_tag[flush_index] <= '0;
+        flush_index <= flush_index + 1'd1;
+        if (&flush_index) flush_done <= 1;
+    end
+
     if (reset) begin
         checked <= 0;
         state <= IDLE;
@@ -76,7 +91,7 @@ always_ff @(posedge clk) begin
                 state <= SDR_WAIT;
             end
         end else if (state == SDR_WAIT) begin
-            if (read_req == read_ack) begin
+            if (read_req == read_ack && ~flush) begin
                 cache_tag[index] <= tag;
                 checked <= read;
                 state <= IDLE;

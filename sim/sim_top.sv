@@ -54,9 +54,7 @@ module sim_top(
     output            sdr_ch3_req,
     input             sdr_ch3_rdy,
 
-    // DDR interface (savestate slot window, serviced by SimDDR).
-    // Reserved for when the core gains savestate support; tied off unless
-    // built with M90_SAVESTATES.
+    // DDR interface (savestate slot window, serviced by SimDDR)
     output            ddr_acquire,
     output     [31:0] ddr_addr,
     output     [63:0] ddr_wdata,
@@ -68,7 +66,7 @@ module sim_top(
     input             ddr_busy,
     input             ddr_read_complete,
 
-    // savestate handshake (reserved, see above)
+    // savestate handshake (m90's controller, docs/savestates.md)
     input             ss_do_save,
     input             ss_do_restore,
     input       [1:0] ss_index,
@@ -146,29 +144,28 @@ rom_loader rom_loader(
 );
 
 ///////////////////////////////////////////////////////////////////////
-// Savestates (not yet implemented in the core)
+// Savestates: the core's DDR port goes straight to SimDDR (on the board it
+// shares DDR with the ROM download and the rotation framebuffer)
 ///////////////////////////////////////////////////////////////////////
 
-`ifdef M90_SAVESTATES
-// When the core grows ssbus/DDR savestate support, instantiate its ddr_if
-// here and connect it to the ddr_* ports, as the M72 sim_top does.
-`error "M90_SAVESTATES: core savestate support not wired up yet"
-`else
-assign ddr_acquire = 1'b0;
-assign ddr_addr = 32'd0;
-assign ddr_wdata = 64'd0;
-assign ddr_read = 1'b0;
-assign ddr_write = 1'b0;
-assign ddr_burstcnt = 8'd0;
-assign ddr_byteenable = 8'd0;
-assign ss_state_out = 4'd0;
-`endif
+ddr_if ddr_host();
+
+assign ddr_acquire = ddr_host.acquire;
+assign ddr_addr = ddr_host.addr;
+assign ddr_byteenable = ddr_host.byteenable;
+assign ddr_write = ddr_host.write;
+assign ddr_read = ddr_host.read;
+assign ddr_wdata = ddr_host.wdata;
+assign ddr_burstcnt = ddr_host.burstcnt;
+assign ddr_host.rdata = ddr_rdata;
+assign ddr_host.rdata_ready = ddr_read_complete;
+assign ddr_host.busy = ddr_busy;
 
 ///////////////////////////////////////////////////////////////////////
 // Core
 ///////////////////////////////////////////////////////////////////////
 
-m90 m90_inst(
+m90 #(.SS_VERSION(64'h53494d0000000000)) m90_inst(  // "SIM"
     .clk_sys(clk_sys),
     .clk_ram(clk_ram),
     .ce_pix(ce_pixel),
@@ -238,7 +235,13 @@ m90 m90_inst(
     .hs_read(1'b0),
 
     .dbg_en_layers(dbg_en_layers),
-    .dbg_solid_sprites(dbg_solid_sprites)
+    .dbg_solid_sprites(dbg_solid_sprites),
+
+    .ddr(ddr_host),
+    .ss_index(ss_index),
+    .ss_do_save(ss_do_save),
+    .ss_do_restore(ss_do_restore),
+    .ss_state_out(ss_state_out)
 );
 
 endmodule
