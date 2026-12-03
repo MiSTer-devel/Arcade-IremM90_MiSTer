@@ -71,6 +71,11 @@ module m90 #(
     output reg sdr_cpu_req,
     input sdr_cpu_rdy,
 
+    output [24:0] sdr_sample_addr,
+    input [63:0] sdr_sample_dout,
+    output sdr_sample_req,
+    input sdr_sample_rdy,
+
     input clk_bram,
     input bram_wr,
     input [7:0] bram_data,
@@ -544,7 +549,13 @@ sound sound(
     .bram_data(bram_data),
     .bram_wr(bram_wr),
     .bram_z80_cs(bram_cs[1]),
-    .bram_sample_cs(bram_cs[2]),
+
+    .clk_ram(clk_ram),
+    .sdr_sample_addr(sdr_sample_addr),
+    .sdr_sample_data(sdr_sample_dout),
+    .sdr_sample_req(sdr_sample_req),
+    .sdr_sample_rdy(sdr_sample_rdy),
+    .sample_flush(ss_paused),
 
     .sound_out(sound_sample),
 

@@ -59,7 +59,14 @@ module sound (
     input [7:0] bram_data,
     input [19:0] bram_addr,
     input bram_z80_cs,
-    input bram_sample_cs,
+
+    // sample ROM in SDRAM
+    input clk_ram,
+    output [24:0] sdr_sample_addr,
+    input [63:0] sdr_sample_data,
+    output sdr_sample_req,
+    input sdr_sample_rdy,
+    input sample_flush,
 
     // savestates
     ssbus_if.slave ssbus_ram,
@@ -119,13 +126,21 @@ reg [17:0] sample_addr;
 wire [7:0] sample_data;
 reg sample_play = 0;
 
-singleport_ram #(.widthad(17), .width(8), .name("SAM")) sample_rom(
-    .clock(clk),
-    .address(bram_sample_cs ? bram_addr[16:0] : sample_addr[16:0]),
-    .q(sample_data),
-    .wren((bram_sample_cs & bram_wr)),
-    .data(bram_data)
+wire sample_valid;
+
+sample_cache sample_cache(
+    .clk(clk),
+    .clk_ram(clk_ram),
+    .flush(reset | sample_flush),
+    .addr(sample_addr),
+    .data(sample_data),
+    .valid(sample_valid),
+    .sdr_addr(sdr_sample_addr),
+    .sdr_data(sdr_sample_data),
+    .sdr_req(sdr_sample_req),
+    .sdr_rdy(sdr_sample_rdy)
 );
+
 
 wire [7:0] ym_dout;
 
@@ -137,6 +152,10 @@ wire z80_iorq_n, z80_rd_n, z80_wr_n, z80_mreq_n, z80_m1_n;
 wire [15:0] z80_addr;
 wire [7:0] z80_din;
 wire [7:0] z80_dout;
+
+// A read of the sample port (84h) waits while its byte is still being fetched
+wire sample_port_rd = ~m99 & ~z80_iorq_n & ~z80_rd_n & z80_m1_n & z80_addr[7:0] == 8'h84;
+wire z80_wait_n = ~(sample_port_rd & ~sample_valid);
 
 always_comb begin
     z80_din = 8'hff;
@@ -196,7 +215,7 @@ tv80s z80(
     .reset_n(~reset),
     .clk(clk),
     .cen(ce_3_5m),
-    .wait_n(1'b1),
+    .wait_n(z80_wait_n),
 
     .int_n(ym_irq_n & ~snd_latch_ready),
     .nmi_n(~z80_nmi),
@@ -283,7 +302,10 @@ always @(posedge clk) begin
         // 4Mhz signal is divided by the 74LS161 counters IC71 and IC72
         // Here since we have a 40Mhz sys_clk, we divide by 5120
         nmi_counter <= nmi_counter + 14'd1;
-        if (nmi_counter == 14'd5119) begin
+        if (nmi_counter == 14'd5119 && m99 && sample_play && ~sample_valid) begin
+            // the next sample byte is still being fetched: hold the tick until it is cached
+            nmi_counter <= nmi_counter;
+        end else if (nmi_counter == 14'd5119) begin
             if (m99) begin
                 if (sample_data == 8'd0 || ~sample_play) begin
                     sample_play <= 0;

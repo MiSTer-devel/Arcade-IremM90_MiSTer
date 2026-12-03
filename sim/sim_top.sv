@@ -45,6 +45,12 @@ module sim_top(
     input             sdr_bg_rdy,
     output            sdr_bg_64bit,
 
+    // SDRAM ch2: sample rom cache, 64-bit read
+    output     [24:0] sdr_sample_addr,
+    input      [63:0] sdr_sample_dout,
+    output            sdr_sample_req,
+    input             sdr_sample_rdy,
+
     // SDRAM ch3: cpu rom cache 64-bit reads, muxed with rom download 16-bit writes
     output     [24:0] sdr_ch3_addr,
     output     [15:0] sdr_ch3_din,
@@ -203,6 +209,11 @@ m90 #(.SS_VERSION(64'h53494d0000000000)) m90_inst(  // "SIM"
     .sdr_cpu_addr(sdr_cpu_addr),
     .sdr_cpu_req(sdr_cpu_req),
     .sdr_cpu_rdy(sdr_cpu_rdy),
+
+    .sdr_sample_addr(sdr_sample_addr),
+    .sdr_sample_dout(sdr_sample_dout),
+    .sdr_sample_req(sdr_sample_req),
+    .sdr_sample_rdy(sdr_sample_rdy),
 
     .clk_bram(clk_sys),
     .bram_addr(bram_addr),

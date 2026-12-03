@@ -31,6 +31,7 @@ enum Game : uint8_t
 // SDRAM region base addresses (byte addresses), from rtl/board_pkg.sv LOAD_REGIONS
 static const uint32_t CPU_ROM_SDR_BASE = 0x0000000;
 static const uint32_t CPU_RAM_SDR_BASE = 0x0100000; // not loaded
+static const uint32_t SAMPLE_ROM_SDR_BASE = 0x0200000;
 static const uint32_t GFX_ROM_SDR_BASE = 0x0400000; // stored 64-bit reordered
 
 // rom_loader stream region indices (order of LOAD_REGIONS in rtl/board_pkg.sv)

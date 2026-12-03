@@ -68,6 +68,7 @@ void SimCore::Init()
     // SDRAM-backed regions (rtl/board_pkg.sv LOAD_REGIONS)
     SetMemory(MemoryRegion::CPU_ROM, std::make_unique<MemorySlice>(*mSDRAM, CPU_ROM_SDR_BASE, 1024 * 1024));
     SetMemory(MemoryRegion::GFX_ROM, std::make_unique<MemorySlice>(*mSDRAM, GFX_ROM_SDR_BASE, 4 * 1024 * 1024));
+    SetMemory(MemoryRegion::SAMPLE_ROM, std::make_unique<MemorySlice>(*mSDRAM, SAMPLE_ROM_SDR_BASE, 256 * 1024));
 
     // BRAM-backed regions (verilated singleport_ram instances).  CPU work RAM
     // is two byte lanes; Memory16b reads even bytes from its second argument.
@@ -80,12 +81,11 @@ void SimCore::Init()
               std::make_unique<Memory16w>(syms->TOP__sim_top__m90_inst__palram.ram.m_storage, 4 * 1024));
     SetMemory(MemoryRegion::SOUND_RAM,
               std::make_unique<Memory8b>(syms->TOP__sim_top__m90_inst__sound__sound_ram_rom.ram.m_storage, 65536));
-    SetMemory(MemoryRegion::SAMPLE_ROM,
-              std::make_unique<Memory8b>(syms->TOP__sim_top__m90_inst__sound__sample_rom.ram.m_storage, 131072));
+
 }
 
 // One 120MHz-domain service step: models the SDRAM controller channels the
-// core uses (ch2/ch4 are unused on M90).  Must run before the posedge eval so
+// core uses (ch4 is unused on M90).  Must run before the posedge eval so
 // a 1-cycle rdy pulse is seen exactly once.
 void SimCore::ServiceSdramChannels()
 {
@@ -98,6 +98,16 @@ void SimCore::ServiceSdramChannels()
         if (rdy)
             mTop->sdr_bg_dout = dout;
         mTop->sdr_bg_rdy = rdy;
+    }
+
+    // ch2: sample rom cache 64-bit reads
+    {
+        uint64_t dout;
+        uint8_t rdy;
+        mSDRAM->UpdateChannelPulse64(1, 3, mTop->sdr_sample_addr, mTop->sdr_sample_req, &dout, &rdy);
+        if (rdy)
+            mTop->sdr_sample_dout = dout;
+        mTop->sdr_sample_rdy = rdy;
     }
 
     // ch3: cpu rom cache 64-bit reads + rom download 16-bit writes

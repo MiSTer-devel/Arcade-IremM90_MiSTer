@@ -72,7 +72,7 @@ Method families:
   until `min_bytes` have arrived). These emulate a PicoROM comms session on the even-byte CPU ROM
   socket, for the test ROMs' debug link (`../testroms/src/debug_link.c`). Call `start` after
   `load_game`, since loading rewrites the ROM.
-- `sdram.set_latency` (`channel` `cpu` or `gfx`, `fixed`, `jitter`) adds SDRAM latency;
+- `sdram.set_latency` (`channel` `cpu`, `gfx` or `sample`, `fixed`, `jitter`) adds SDRAM latency;
   `check.rom_reads` (`reset`) reports V35 ROM reads that took stale data;
   `check.write_stats` (`reset`) counts the V35's memory writes by WTC field, region and byte
   lanes, and its I/O writes. Its `ga25` table counts GA25 cycles by key

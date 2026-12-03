@@ -94,7 +94,7 @@ HDL_SRC += ../rtl/savestates.sv ../rtl/ddram.sv ../rtl/memory_stream.sv ../rtl/r
 HDL_SRC += ../rtl/m90.sv ../rtl/pal.sv ../rtl/dpramv.sv ../rtl/rom.sv ../rtl/rom_cache.sv
 HDL_SRC += ../rtl/ga25.sv ../rtl/ga25_sdram.sv ../rtl/ga25_shifter.sv ../rtl/ga25_layer.sv
 HDL_SRC += ../rtl/ga25_obj.sv ../rtl/ga25_linebuffer.sv
-HDL_SRC += ../rtl/sound.sv ../rtl/jtframe_frac_cen.v
+HDL_SRC += ../rtl/sound.sv ../rtl/sample_cache.sv ../rtl/jtframe_frac_cen.v
 ifeq ($(USE_AUTO_SS),1)
 VERILATOR_ARGS += -DUSE_AUTO_SS
 HDL_SRC += ../rtl/tv80_auto_ss.sv ../rtl/jt51_auto_ss.sv

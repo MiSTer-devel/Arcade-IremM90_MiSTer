@@ -338,8 +338,11 @@ ControllerResult<EmptyResult> SimController::SetSdramLatency(const std::string &
         ch = 2;
     else if (channel == "gfx")
         ch = 0;
+    else if (channel == "sample")
+        ch = 1;
     else
-        return ControllerResult<EmptyResult>::Failure("bad_request", "channel must be \"cpu\" or \"gfx\"");
+        return ControllerResult<EmptyResult>::Failure("bad_request",
+                                                      "channel must be \"cpu\", \"gfx\" or \"sample\"");
     gSimCore.SetSdramLatency(ch, (int)fixed, (int)jitter);
     return ControllerResult<EmptyResult>::Success({});
 }

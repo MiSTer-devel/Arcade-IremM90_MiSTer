@@ -26,8 +26,8 @@ The host keeps the slots: MiSTer saves them through the OSD (`SS3E000000:400000`
    can differ by a clock or two from the original. A restored run is therefore not
    clock-exact: the sound CPU can take an interrupt an instruction earlier or later. Matching
    the phases too would make it exact, but it would hold the resume for up to 5 frames.
-5. **Cache flush.** While paused, `rom_cache` clears every line's valid bit, so a save and its
-   restore resume with the same empty cache.
+5. **Cache flush.** While paused, `rom_cache` clears every line's valid bit and `sample_cache`
+   drops its lines, so a save and its restore resume with the same empty caches.
 
 ## Sections
 
@@ -53,7 +53,7 @@ holds for it.
 
 These are not saved, because they are rebuilt within a line or a frame, or are constant:
 - the GA25's row scroll and row select, the object fetch, the line buffers and the scroll replay table;
-- the ROM cache;
+- the ROM cache and the sample cache;
 - the pixel and CPU dividers' phases (free-running). The sound divider stops with the pause
   and is saved: `rtl/jtframe_frac_cen.v` has a local `ss_state` / `ss_wr` port for this;
 - the audio filters;
