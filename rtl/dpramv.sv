@@ -77,16 +77,19 @@ module singleport_ram #(
 
 `ifdef VERILATOR
 // Behavioural model for simulation (altsyncram is Quartus-only).
-// Address and output registered, matching outdata_reg_a = "CLOCK0".
+// Address and output registered, matching outdata_reg_a = "CLOCK0": read data appears two
+// clocks after the address (the address register, then the output register).
 reg [width-1:0] ram[(2**widthad)-1:0];
+reg [width-1:0] q0;
 
 always @(posedge clock) begin
     if (wren) begin
         ram[address] <= data;
-        q <= data;
+        q0 <= data;
     end else begin
-        q <= ram[address];
+        q0 <= ram[address];
     end
+    q <= q0;
 end
 `else
 altsyncram	altsyncram_component (

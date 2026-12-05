@@ -51,6 +51,11 @@ The Z80 section is restored before the sound RAM. A Z80 frozen in a write keeps 
 asserted through the pause, and once restored it rewrites the byte that the saved RAM already
 holds for it.
 
+`ram_ss_adaptor` (`rtl/ram.sv`) answers a read on the third clock of the access, because the
+RAM (`singleport_ram`, with a registered output) returns data two clocks after the address. The
+sim model of `singleport_ram` has the same two-clock latency. With one clock it hid a bug in
+which the hardware saved each RAM as the byte at the normal path's address, repeated.
+
 These are not saved, because they are rebuilt within a line or a frame, or are constant:
 - the GA25's row scroll and row select, the object fetch, the line buffers and the scroll replay table;
 - the ROM cache and the sample cache;
@@ -94,7 +99,9 @@ They replace the plain cores under `USE_AUTO_SS` (`files.qip`, `sim/Makefile`).
 
 ## Known gaps
 
-- **FPGA hardware untested:** only the simulator has run it.
+- **FPGA hardware:** tested on a DE10 with Bomber Man: a save loads back on the MiSTer, the
+  `.ss` file loads in the simulator, and the RAM sections match. Only that game and the
+  attract/title screens have been tried.
 - **Missed sound latch write:** a save or restore taken under the OSD pause runs the CPU to its
   next instruction boundary with the sound side paused. A sound latch write in that instruction
   is lost.
